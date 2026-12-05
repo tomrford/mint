@@ -462,7 +462,7 @@ impl LeafEntry {
         Ok(())
     }
 
-    pub(crate) fn validate_ref(&self, source: &RefSource) -> Result<(), LayoutError> {
+    pub fn validate_ref(&self, source: &RefSource) -> Result<(), LayoutError> {
         if self.scalar_type.fixed_point().is_some() {
             return Err(unsupported_fixed_point_error("Ref", self.scalar_type));
         }
@@ -543,7 +543,7 @@ impl LeafEntry {
         Ok(())
     }
 
-    pub(crate) fn validate_fingerprint(&self) -> Result<(), LayoutError> {
+    pub fn validate_fingerprint(&self) -> Result<(), LayoutError> {
         if self.size.is_some() {
             return Err(LayoutError::InvalidLayout(
                 "size/SIZE keys are forbidden with fingerprint.".into(),

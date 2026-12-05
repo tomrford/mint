@@ -289,10 +289,14 @@ impl DataSource for ExcelDataSource {
                 for row in sheet.rows().skip(1) {
                     match row.first() {
                         Some(cell) if !Self::cell_is_empty(cell) => {
-                            out.push(Self::decode_scalar_cell(
-                                cell,
-                                "Unsupported data type in 1D array",
-                            )?);
+                            let value = match cell {
+                                Data::String(s) => DataValue::Str(s.to_owned()),
+                                _ => Self::decode_scalar_cell(
+                                    cell,
+                                    "Unsupported data type in 1D array",
+                                )?,
+                            };
+                            out.push(value);
                         }
                         _ => break,
                     }
