@@ -2,12 +2,26 @@ use super::block::{Block, Config};
 use super::error::LayoutError;
 use super::fingerprint::fingerprint;
 use super::resolved::{LeafBinding, PlannedBlock, ResolvedLayout};
-use crate::error::MintError;
 use indexmap::IndexMap;
 use indexmap::map::Slice;
 use rayon::prelude::*;
 use std::collections::{HashMap, hash_map::Entry};
 use std::path::{Path, PathBuf};
+
+pub(crate) enum SelectionError {
+    Layout(LayoutError),
+    InBlock {
+        block: String,
+        layout_file: String,
+        source: Box<LayoutError>,
+    },
+}
+
+impl From<LayoutError> for SelectionError {
+    fn from(error: LayoutError) -> Self {
+        Self::Layout(error)
+    }
+}
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct BlockSelector {
@@ -118,10 +132,7 @@ impl<'a> LayoutSelection<'a> {
         })
     }
 
-    pub(crate) fn prepare(
-        &self,
-        with_context: fn(String, String, Box<MintError>) -> MintError,
-    ) -> Result<PreparedSelection<'_>, MintError> {
+    pub(crate) fn prepare(&self) -> Result<PreparedSelection<'_>, SelectionError> {
         let mut roots = vec![IndexMap::new(); self.layouts.len()];
         let mut order = Vec::new();
         for &(index, name) in &self.selectors {
@@ -144,12 +155,12 @@ impl<'a> LayoutSelection<'a> {
                 plan_layout(config, roots, false)
                     .map(|plan| (path.as_path(), plan))
                     .map_err(|error| match error {
-                        LayoutError::InBlock { block, source } => with_context(
+                        LayoutError::InBlock { block, source } => SelectionError::InBlock {
                             block,
-                            path.display().to_string(),
-                            Box::new((*source).into()),
-                        ),
-                        error => error.into(),
+                            layout_file: path.display().to_string(),
+                            source,
+                        },
+                        error => SelectionError::Layout(error),
                     })
             })
             .collect::<Result<_, _>>()?;
@@ -186,6 +197,18 @@ impl PreparedSelection<'_> {
     }
 }
 
+pub(crate) fn select_block<'a>(
+    config: &'a Config,
+    name: &str,
+    path: Option<&Path>,
+) -> Result<(&'a str, &'a Block), LayoutError> {
+    config
+        .blocks
+        .get_key_value(name)
+        .map(|(key, block)| (key.as_str(), block))
+        .ok_or_else(|| block_not_found(config, name, path))
+}
+
 pub(crate) fn select_blocks<'a>(
     config: &'a Config,
     name: Option<&str>,
@@ -194,16 +217,21 @@ pub(crate) fn select_blocks<'a>(
     let Some(name) = name else {
         return Ok(config.blocks.as_slice());
     };
-    let Some(index) = config.blocks.get_index_of(name) else {
-        let origin = path
-            .map(|path| format!(" in '{}'", path.display()))
-            .unwrap_or_default();
-        return Err(LayoutError::BlockNotFound(format!(
-            "'{name}'{origin}. Available blocks: {}",
-            block_names(config)
-        )));
-    };
+    let index = config
+        .blocks
+        .get_index_of(name)
+        .ok_or_else(|| block_not_found(config, name, path))?;
     Ok(&config.blocks[index..=index])
+}
+
+fn block_not_found(config: &Config, name: &str, path: Option<&Path>) -> LayoutError {
+    let origin = path
+        .map(|path| format!(" in '{}'", path.display()))
+        .unwrap_or_default();
+    LayoutError::BlockNotFound(format!(
+        "'{name}'{origin}. Available blocks: {}",
+        block_names(config)
+    ))
 }
 
 pub(crate) struct PlannedLayout<'a> {

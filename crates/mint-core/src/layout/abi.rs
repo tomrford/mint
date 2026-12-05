@@ -1,4 +1,5 @@
 use std::fmt;
+use std::ops::Range;
 use std::str::FromStr;
 
 use serde::Deserialize;
@@ -302,6 +303,100 @@ impl TryFrom<String> for Abi {
     fn try_from(value: String) -> Result<Self, Self::Error> {
         value.parse()
     }
+}
+
+pub(crate) enum AddressUnitError {
+    MixedWidths,
+    InvalidWidth(String),
+}
+
+impl AddressUnitError {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::MixedWidths => {
+                "one output file cannot mix target addressable-unit widths".to_owned()
+            }
+            Self::InvalidWidth(message) => message,
+        }
+    }
+}
+
+pub(crate) fn address_unit_octets(address_unit_bits: usize) -> Result<usize, String> {
+    if address_unit_bits == 0 || !address_unit_bits.is_multiple_of(8) {
+        return Err(format!(
+            "addressable unit width must be a positive multiple of 8 bits, got {address_unit_bits}"
+        ));
+    }
+    Ok(address_unit_bits / 8)
+}
+
+pub(crate) fn uniform_address_unit_octets(
+    widths: impl IntoIterator<Item = usize>,
+) -> Result<usize, AddressUnitError> {
+    let mut iter = widths.into_iter();
+    let Some(first) = iter.next() else {
+        return Ok(1);
+    };
+    if iter.any(|width| width != first) {
+        return Err(AddressUnitError::MixedWidths);
+    }
+    address_unit_octets(first).map_err(AddressUnitError::InvalidWidth)
+}
+
+pub(crate) fn check_unit_multiple(
+    what: &str,
+    len: usize,
+    unit_octets: usize,
+) -> Result<(), String> {
+    if len.is_multiple_of(unit_octets) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} {len} octets is not divisible by the {unit_octets}-octet addressable unit"
+        ))
+    }
+}
+
+pub(crate) fn checked_octet_start(start_address: u32, unit_octets: usize) -> Result<u32, String> {
+    let start = u64::from(start_address)
+        .checked_mul(unit_octets as u64)
+        .ok_or_else(|| {
+            "target start address cannot be represented as an octet address".to_owned()
+        })?;
+    u32::try_from(start).map_err(|_| {
+        format!(
+            "target start address 0x{start_address:08X} with {}-bit addressable units exceeds the 32-bit output address space",
+            unit_octets * 8
+        )
+    })
+}
+
+pub(crate) fn checked_octet_range(
+    start_address: u32,
+    length_octets: u64,
+    unit_octets: usize,
+) -> Result<Range<u64>, String> {
+    let output_start = u64::from(start_address)
+        .checked_mul(unit_octets as u64)
+        .ok_or_else(|| {
+            "target start address cannot be represented as an octet address".to_owned()
+        })?;
+    let output_end = output_start
+        .checked_add(length_octets)
+        .ok_or_else(|| "octet-addressed output range overflow".to_owned())?;
+    if output_end > u64::from(u32::MAX) + 1 {
+        return Err(format!(
+            "octet-addressed output range 0x{output_start:08X}-0x{:08X} exceeds the 32-bit address space",
+            output_end.saturating_sub(1)
+        ));
+    }
+    if output_start > u64::from(u32::MAX) {
+        return Err(format!(
+            "target start address 0x{start_address:08X} with {}-bit addressable units exceeds the 32-bit output address space",
+            unit_octets * 8
+        ));
+    }
+    Ok(output_start..output_end)
 }
 
 fn natural_scalar(scalar: ScalarType) -> ScalarAbi {

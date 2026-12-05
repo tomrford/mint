@@ -3,7 +3,7 @@ use crate::layout::abi::{Abi, ScalarAbi};
 use crate::layout::entry::{BitmapFieldSource, EntrySource, LeafEntry, SizeSource};
 use crate::layout::error::LayoutError;
 use crate::layout::resolved::ResolvedNode;
-use crate::layout::selection::{BlockSelector, LayoutSelection, SelectedBlock};
+use crate::layout::selection::{BlockSelector, LayoutSelection, SelectedBlock, SelectionError};
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -12,12 +12,18 @@ use std::path::Path;
 /// Generate a complete C11 header for the selected layout blocks.
 pub fn generate(blocks: &[BlockSelector]) -> Result<String, MintError> {
     let selection = LayoutSelection::files(blocks)?;
-    let prepared =
-        selection.prepare(|block_name, layout_file, source| MintError::InHeaderBlock {
-            block_name,
+    let prepared = selection.prepare().map_err(|error| match error {
+        SelectionError::Layout(error) => error.into(),
+        SelectionError::InBlock {
+            block,
             layout_file,
             source,
-        })?;
+        } => MintError::InHeaderBlock {
+            block_name: block,
+            layout_file,
+            source: Box::new((*source).into()),
+        },
+    })?;
     let blocks = prepared.blocks();
     let mut names = NameRegistry::default();
     let mut guard = String::from("MINT");

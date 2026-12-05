@@ -1,5 +1,6 @@
 pub mod abi;
 pub mod block;
+pub(crate) mod checksum;
 mod conversions;
 pub(crate) mod entry;
 pub mod error;

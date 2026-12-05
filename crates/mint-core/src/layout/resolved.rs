@@ -1,5 +1,5 @@
 use super::MAX_RESOLVED_BLOCK_SIZE;
-use super::abi::{Abi, ScalarAbi};
+use super::abi::{Abi, ScalarAbi, checked_octet_range};
 use super::block::{Block, Config, Entry};
 use super::entry::{EntrySource, LeafEntry, RefSource, RefTarget, SizeSource};
 use super::error::{LayoutError, in_field_path};
@@ -77,18 +77,12 @@ impl<'a> ResolvedLayout<'a> {
             )));
         }
 
-        let output_start = u64::from(block.header.start_address)
-            .checked_mul(unit_octets as u64)
-            .ok_or_else(|| {
-                LayoutError::InvalidLayout("block output start address overflow".to_owned())
-            })?;
-        let output_end = output_start + u64::from(block.header.length);
-        if output_end > u64::from(u32::MAX) + 1 {
-            return Err(LayoutError::InvalidLayout(format!(
-                "block octet-addressed output range 0x{output_start:08X}-0x{:08X} exceeds the 32-bit address space",
-                output_end.saturating_sub(1)
-            )));
-        }
+        let allocation = checked_octet_range(
+            block.header.start_address,
+            u64::from(block.header.length),
+            unit_octets,
+        )
+        .map_err(LayoutError::InvalidLayout)?;
 
         let mut fields = Vec::new();
         self.plan_node(
@@ -102,7 +96,7 @@ impl<'a> ResolvedLayout<'a> {
         Ok(PlannedBlock {
             block,
             resolved: self,
-            allocation: output_start..output_end,
+            allocation,
             fields,
         })
     }
