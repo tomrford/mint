@@ -19,14 +19,14 @@ impl ValueCollector {
         self.root.map(Value::Object)
     }
 
-    /// Records `value` under the dotted field `path` when capture is enabled.
+    /// Records `value` under the field `path` segments when capture is enabled.
     pub(crate) fn record_value(
         &mut self,
-        path: &str,
+        path: &[&str],
         value: impl FnOnce() -> Result<Value, LayoutError>,
     ) -> Result<(), LayoutError> {
         match &mut self.root {
-            Some(root) => insert_value(root, &path.split('.').collect::<Vec<_>>(), value()?),
+            Some(root) => insert_value(root, path, value()?),
             None => Ok(()),
         }
     }

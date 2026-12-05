@@ -3,6 +3,7 @@ use crate::data::error::DataError;
 use crate::error::MintError;
 use crate::layout::abi::uniform_address_unit_octets;
 use crate::layout::block::Config;
+use crate::layout::emit;
 pub use crate::layout::selection::BlockSelector;
 use crate::layout::selection::{LayoutSelection, SelectedBlock, SelectionError};
 use crate::layout::used_values::ValueCollector;
@@ -255,20 +256,11 @@ fn build_single_bytestream(
         let block = job.plan.block;
         let mut collector = ValueCollector::new(capture_values);
 
-        let build_output = block.emit(
-            job.plan,
-            &job.layout.fingerprints,
-            data_source,
-            strict,
-            &mut collector,
-        )?;
+        let build_output = emit::emit_block(job.plan, data_source, strict, &mut collector)?;
 
         // Preparation validates the allocation and emission writes the planned size.
-        let data_range = DataRange::from_block(
-            build_output.bytestream,
-            &block.header,
-            job.plan.resolved.abi(),
-        );
+        let data_range =
+            DataRange::from_block(build_output.bytestream, &block.header, job.plan.abi);
 
         let stat = BlockStat {
             layout: job.path.to_path_buf(),
@@ -295,11 +287,8 @@ fn build_single_bytestream(
 }
 
 fn check_allocations(jobs: &[SelectedBlock<'_>]) -> Result<(), MintError> {
-    uniform_address_unit_octets(
-        jobs.iter()
-            .map(|job| job.plan.resolved.abi().address_unit_bits()),
-    )
-    .map_err(|error| OutputError::AddressRangeError(error.into_message()))?;
+    uniform_address_unit_octets(jobs.iter().map(|job| job.plan.abi.address_unit_bits()))
+        .map_err(|error| OutputError::AddressRangeError(error.into_message()))?;
 
     let mut sorted = jobs.iter().collect::<Vec<_>>();
     sorted.sort_by_key(|job| job.plan.allocation.start);

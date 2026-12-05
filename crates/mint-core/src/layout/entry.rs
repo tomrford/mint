@@ -1,16 +1,8 @@
-use super::abi::{EncodedScalar, EndianBytes, ScalarAbi};
-use super::block::BuildConfig;
-use super::conversions::clamp_bitfield_value;
 use super::error::LayoutError;
-use super::scalar_type::{ScalarType, unsupported_fixed_point_error};
-use super::used_values::{
-    ValueCollector, array_2d_to_json, array_to_json, data_value_to_json, i128_to_json,
-};
+use super::scalar_type::{IntWidth, ScalarType, unsupported_fixed_point_error};
 use super::value::{DataValue, ValueSource};
-use crate::data::DataSource;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
-use serde_json::{Map, Value};
 
 const LEAF_SOURCE_KEYS: &[&str] = &[
     "name",
@@ -310,174 +302,114 @@ pub enum BitmapFieldSource {
 }
 
 impl BitmapField {
-    fn resolve_value(
-        &self,
-        data_source: Option<&dyn DataSource>,
-    ) -> Result<DataValue, LayoutError> {
+    pub(crate) fn data_name(&self) -> Option<&str> {
         match &self.source {
-            BitmapFieldSource::Name(name) => {
-                let Some(ds) = data_source else {
-                    return Err(LayoutError::MissingDataSheet(format!(
-                        "Bitmap field '{}' requires a value from a data source, but none was provided.",
-                        name
-                    )));
-                };
-                Ok(ds.retrieve_single_value(name)?)
-            }
-            BitmapFieldSource::Value(v) => Ok(v.clone()),
+            BitmapFieldSource::Name(name) => Some(name.as_str()),
+            BitmapFieldSource::Value(_) => None,
         }
     }
 }
 
+/// Validated non-zero dimensions for a leaf field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LeafDimensions {
+    Scalar,
+    OneD {
+        len: usize,
+        strict: bool,
+    },
+    TwoD {
+        rows: usize,
+        cols: usize,
+        strict: bool,
+    },
+}
+
+/// Validated storage width for a `ref` or `ref` list field (`u16`, `u32`, or `u64`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RefWidth {
+    U16,
+    U32,
+    U64,
+}
+
+impl RefWidth {
+    pub(crate) const fn max_address(self) -> u64 {
+        match self {
+            Self::U16 => u16::MAX as u64,
+            Self::U32 => u32::MAX as u64,
+            Self::U64 => u64::MAX,
+        }
+    }
+
+    pub(crate) const fn scalar_type(self) -> ScalarType {
+        match self {
+            Self::U16 => ScalarType::U16,
+            Self::U32 => ScalarType::U32,
+            Self::U64 => ScalarType::U64,
+        }
+    }
+}
+
+pub(crate) enum ValidatedRef<'a> {
+    Scalar {
+        width: RefWidth,
+        target: &'a RefTarget,
+    },
+    List {
+        width: RefWidth,
+        capacity: usize,
+        targets: &'a [RefTarget],
+    },
+}
+
 impl LeafEntry {
-    pub(crate) fn emit_from_source(
-        &self,
-        slot: &mut Slot<'_>,
-        data_source: Option<&dyn DataSource>,
-        config: &BuildConfig,
-        value_sink: &mut ValueCollector,
-        path: &str,
-    ) -> Result<(), LayoutError> {
-        if let EntrySource::Bitmap(fields) = &self.source {
-            return self.emit_bitmap(slot, fields, data_source, config, value_sink, path);
-        }
-        let EntrySource::Name(name) = &self.source else {
-            unreachable!("the plan binds all other sources");
-        };
-        let data_source = data_source.ok_or_else(|| {
-            LayoutError::MissingDataSheet(format!(
-                "Field '{name}' requires a value from a data source, but none was provided."
-            ))
-        })?;
+    pub(crate) fn validate_dimensions(&self, path: &[&str]) -> Result<LeafDimensions, LayoutError> {
         match self.size {
-            None => {
-                let value = data_source.retrieve_single_value(name)?;
-                self.emit_scalar(slot, &value, config, value_sink, path)
-            }
-            Some(SizeSource::OneD(size)) => {
-                let value = data_source.retrieve_1d_array_or_string(name)?;
-                let length = match &value {
-                    ValueSource::Array(values) => values.len(),
-                    ValueSource::Single(DataValue::Str(value)) => value.len(),
-                    _ => {
-                        return Err(LayoutError::DataValueExportFailed(
-                            "Array or string expected for a field with size/SIZE.".into(),
-                        ));
-                    }
-                };
-                self.check_1d_length(length, size)?;
-                self.emit_1d(slot, &value, config, value_sink, path)
-            }
-            Some(SizeSource::TwoD(size)) => {
-                let data = data_source.retrieve_2d_array(name)?;
-                self.emit_2d(slot, &data, size, config, value_sink, path)
-            }
+            None => Ok(LeafDimensions::Scalar),
+            Some(SizeSource::OneD(0)) => Err(LayoutError::InvalidLayout(format!(
+                "array '{}' has a zero extent",
+                path.join(".")
+            ))),
+            Some(SizeSource::OneD(len)) => Ok(LeafDimensions::OneD {
+                len,
+                strict: self.strict_size,
+            }),
+            Some(SizeSource::TwoD([rows, cols])) if rows == 0 || cols == 0 => Err(
+                LayoutError::InvalidLayout(format!("array '{}' has a zero extent", path.join("."))),
+            ),
+            Some(SizeSource::TwoD([rows, cols])) => Ok(LeafDimensions::TwoD {
+                rows,
+                cols,
+                strict: self.strict_size,
+            }),
         }
-    }
-
-    pub(crate) fn emit_literal(
-        &self,
-        slot: &mut Slot<'_>,
-        value: &ValueSource,
-        config: &BuildConfig,
-        value_sink: &mut ValueCollector,
-        path: &str,
-    ) -> Result<(), LayoutError> {
-        if self.size.is_none() {
-            let ValueSource::Single(value) = value else {
-                unreachable!("unsized literal shape is validated before emission");
-            };
-            self.emit_scalar(slot, value, config, value_sink, path)
-        } else {
-            self.emit_1d(slot, value, config, value_sink, path)
-        }
-    }
-
-    /// Checks a `value` or `const` literal against this leaf's type and size.
-    /// Emission relies on these checks for layout-defined literals.
-    pub(crate) fn validate_literal(
-        &self,
-        kind: &str,
-        value: &ValueSource,
-    ) -> Result<(), LayoutError> {
-        let length = match (self.size, value) {
-            (Some(SizeSource::TwoD(_)), _) => {
-                return Err(LayoutError::InvalidLayout(
-                    "2D arrays within the layout file are not supported.".to_owned(),
-                ));
-            }
-            (None, ValueSource::Single(DataValue::Str(_))) => {
-                return Err(LayoutError::InvalidLayout(format!(
-                    "String {kind} requires size or SIZE; add a size of at least its byte length."
-                )));
-            }
-            (None, ValueSource::Array(_)) => {
-                return Err(LayoutError::InvalidLayout(format!(
-                    "Array {kind} requires size or SIZE; add a size of at least its length."
-                )));
-            }
-            (None, ValueSource::Single(_)) => return Ok(()),
-            (Some(SizeSource::OneD(_)), ValueSource::Single(DataValue::Str(text))) => {
-                if !matches!(self.scalar_type, ScalarType::U8 | ScalarType::U16) {
-                    return Err(LayoutError::InvalidLayout(
-                        "Strings should have type u8 or u16.".to_owned(),
-                    ));
-                }
-                text.len()
-            }
-            (Some(SizeSource::OneD(_)), ValueSource::Single(_)) => {
-                return Err(LayoutError::InvalidLayout(format!(
-                    "size/SIZE keys are forbidden with scalar {kind}; remove size/SIZE or use an array or string {kind}."
-                )));
-            }
-            (Some(SizeSource::OneD(_)), ValueSource::Array(values)) => {
-                if values
-                    .iter()
-                    .any(|value| matches!(value, DataValue::Str(_)))
-                {
-                    return Err(LayoutError::DataValueExportFailed(
-                        "Cannot convert string to scalar type.".to_owned(),
-                    ));
-                }
-                values.len()
-            }
-        };
-        let Some(SizeSource::OneD(size)) = self.size else {
-            unreachable!("only one-dimensional literals reach the length check")
-        };
-        self.check_1d_length(length, size)
-    }
-
-    fn check_1d_length(&self, length: usize, size: usize) -> Result<(), LayoutError> {
-        if length > size {
-            return Err(LayoutError::DataValueExportFailed(
-                "Array/string is larger than defined size.".to_owned(),
-            ));
-        }
-        if self.strict_size && length < size {
-            return Err(LayoutError::DataValueExportFailed(
-                "Array/string is smaller than defined size (strict SIZE).".to_owned(),
-            ));
-        }
-        Ok(())
     }
 
     pub fn validate_ref(&self, source: &RefSource) -> Result<(), LayoutError> {
+        self.validate_ref_typed(source).map(|_| ())
+    }
+
+    pub(crate) fn validate_ref_typed<'a>(
+        &self,
+        source: &'a RefSource,
+    ) -> Result<ValidatedRef<'a>, LayoutError> {
         if self.scalar_type.fixed_point().is_some() {
             return Err(unsupported_fixed_point_error("Ref", self.scalar_type));
         }
-        if !matches!(
-            self.scalar_type,
-            ScalarType::U16 | ScalarType::U32 | ScalarType::U64
-        ) {
-            return Err(LayoutError::InvalidLayout(
-                "Ref requires unsigned integer storage type (u16, u32, u64).".into(),
-            ));
-        }
+        let width = match self.scalar_type {
+            ScalarType::U16 => RefWidth::U16,
+            ScalarType::U32 => RefWidth::U32,
+            ScalarType::U64 => RefWidth::U64,
+            _ => {
+                return Err(LayoutError::InvalidLayout(
+                    "Ref requires unsigned integer storage type (u16, u32, u64).".into(),
+                ));
+            }
+        };
 
-        let (size, strict_len) = (self.size, self.strict_size);
-        match (source, size) {
-            (RefSource::Scalar(_), None) => {}
+        let validated = match (source, self.size) {
+            (RefSource::Scalar(target), None) => ValidatedRef::Scalar { width, target },
             (RefSource::Scalar(_), Some(_)) => {
                 return Err(LayoutError::InvalidLayout(
                     "size/SIZE keys require a ref list, not a scalar ref.".into(),
@@ -500,14 +432,19 @@ impl LeafEntry {
                         targets.len()
                     )));
                 }
-                if strict_len && targets.len() < capacity {
+                if self.strict_size && targets.len() < capacity {
                     return Err(LayoutError::InvalidLayout(format!(
                         "Ref list has {} entries, which is smaller than its declared strict SIZE ({capacity}).",
                         targets.len()
                     )));
                 }
+                ValidatedRef::List {
+                    width,
+                    capacity,
+                    targets,
+                }
             }
-        }
+        };
 
         for (index, target) in source.targets().iter().enumerate() {
             if matches!(target, RefTarget::Path(path) if path.is_empty()) {
@@ -521,7 +458,7 @@ impl LeafEntry {
                 )));
             }
         }
-        Ok(())
+        Ok(validated)
     }
 
     pub(crate) fn validate_checksum_storage(&self) -> Result<(), LayoutError> {
@@ -559,11 +496,10 @@ impl LeafEntry {
         Ok(())
     }
 
-    pub(crate) fn validate_bitmap(
+    pub(crate) fn validate_bitmap_typed(
         &self,
         fields: &[BitmapField],
-        scalar_abi: ScalarAbi,
-    ) -> Result<(), LayoutError> {
+    ) -> Result<(IntWidth, bool), LayoutError> {
         if self.scalar_type.fixed_point().is_some() {
             return Err(unsupported_fixed_point_error("Bitmap", self.scalar_type));
         }
@@ -573,13 +509,13 @@ impl LeafEntry {
             ));
         }
 
-        if !self.scalar_type.is_integer() {
+        let Some((width, signed)) = self.scalar_type.integer_storage() else {
             return Err(LayoutError::InvalidLayout(
                 "Bitmap requires integer storage type.".into(),
             ));
-        }
+        };
 
-        let expected_bits = scalar_abi.storage_size * 8;
+        let expected_bits = usize::from(width.bits());
         let mut total_bits = 0usize;
         for field in fields {
             if field.bits == 0 {
@@ -603,171 +539,6 @@ impl LeafEntry {
             )));
         }
 
-        Ok(())
-    }
-
-    fn emit_bitmap(
-        &self,
-        slot: &mut Slot<'_>,
-        fields: &[BitmapField],
-        data_source: Option<&dyn DataSource>,
-        config: &BuildConfig,
-        value_sink: &mut ValueCollector,
-        field_path: &str,
-    ) -> Result<(), LayoutError> {
-        let signed = self.scalar_type.is_signed();
-        let mut accumulator: u128 = 0;
-        let mut captured = value_sink.enabled().then(Map::new);
-        let mut offset: usize = 0;
-        for field in fields {
-            let value = field.resolve_value(data_source)?;
-            let clamped = clamp_bitfield_value(&value, field.bits, signed, config.strict)?;
-
-            let mask = (1u128 << field.bits) - 1;
-            let pattern = (clamped as u128) & mask;
-            accumulator |= pattern << offset;
-
-            if let Some(captured) = &mut captured {
-                let mut key = bitmap_field_key(field, offset);
-                if captured.contains_key(&key) {
-                    key = format!("bits_{offset}_{}", field.bits);
-                    while captured.contains_key(&key) {
-                        key.push('_');
-                    }
-                }
-                captured.insert(key, i128_to_json(clamped)?);
-            }
-
-            offset += field.bits;
-        }
-
-        if let Some(captured) = captured {
-            value_sink.record_value(field_path, || Ok(Value::Object(captured)))?;
-        }
-
-        // Bitmap storage is an integer type, so its width is 1, 2, 4 or 8 octets.
-        slot.write_scalar(match slot.abi.storage_size {
-            1 => (accumulator as u8).to_endian_bytes(config.endianness),
-            2 => (accumulator as u16).to_endian_bytes(config.endianness),
-            4 => (accumulator as u32).to_endian_bytes(config.endianness),
-            8 => (accumulator as u64).to_endian_bytes(config.endianness),
-            width => unreachable!("bitmap integer storage width must be 1, 2, 4 or 8, got {width}"),
-        });
-        Ok(())
-    }
-
-    fn emit_scalar(
-        &self,
-        slot: &mut Slot<'_>,
-        value: &DataValue,
-        config: &BuildConfig,
-        value_sink: &mut ValueCollector,
-        path: &str,
-    ) -> Result<(), LayoutError> {
-        slot.write_scalar(value.encode(self.scalar_type, config.endianness, config.strict)?);
-        value_sink.record_value(path, || data_value_to_json(value))
-    }
-
-    fn emit_1d(
-        &self,
-        slot: &mut Slot<'_>,
-        value: &ValueSource,
-        config: &BuildConfig,
-        value_sink: &mut ValueCollector,
-        field_path: &str,
-    ) -> Result<(), LayoutError> {
-        match value {
-            ValueSource::Array(values) => {
-                for (index, value) in values.iter().enumerate() {
-                    let encoded =
-                        value.encode(self.scalar_type, config.endianness, config.strict)?;
-                    slot.write_element(index, encoded);
-                }
-                value_sink.record_value(field_path, || array_to_json(values))?;
-            }
-            ValueSource::Single(value) => {
-                if let (DataValue::Str(text), ScalarType::U8) = (value, self.scalar_type)
-                    && slot.abi.array_stride == 1
-                {
-                    slot.bytes[..text.len()].copy_from_slice(text.as_bytes());
-                } else {
-                    let elements = value.string_elements(self.scalar_type, config.endianness)?;
-                    for (index, encoded) in elements.enumerate() {
-                        slot.write_element(index, encoded);
-                    }
-                }
-                value_sink.record_value(field_path, || data_value_to_json(value))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn emit_2d(
-        &self,
-        slot: &mut Slot<'_>,
-        data: &[Vec<DataValue>],
-        size: [usize; 2],
-        config: &BuildConfig,
-        value_sink: &mut ValueCollector,
-        field_path: &str,
-    ) -> Result<(), LayoutError> {
-        let rows = size[0];
-        let cols = size[1];
-
-        if data.iter().any(|row| row.len() != cols) {
-            return Err(LayoutError::DataValueExportFailed(
-                "2D array column count mismatch.".to_owned(),
-            ));
-        }
-
-        if data.len() > rows {
-            return Err(LayoutError::DataValueExportFailed(
-                "2D array row count greater than defined size.".to_owned(),
-            ));
-        }
-
-        if self.strict_size && data.len() < rows {
-            return Err(LayoutError::DataValueExportFailed(
-                "2D array row count smaller than defined size (strict SIZE).".to_owned(),
-            ));
-        }
-
-        for (index, v) in data.iter().flatten().enumerate() {
-            let encoded = v.encode(self.scalar_type, config.endianness, config.strict)?;
-            slot.write_element(index, encoded);
-        }
-        value_sink.record_value(field_path, || array_2d_to_json(data))?;
-        Ok(())
-    }
-}
-
-/// One leaf's resolved octets in the block buffer, already filled with the
-/// block's padding byte. Anything a leaf does not write stays padding.
-pub(crate) struct Slot<'a> {
-    bytes: &'a mut [u8],
-    abi: ScalarAbi,
-}
-
-impl<'a> Slot<'a> {
-    pub(crate) fn new(bytes: &'a mut [u8], abi: ScalarAbi) -> Self {
-        Self { bytes, abi }
-    }
-
-    pub(crate) fn write_scalar(&mut self, value: EncodedScalar) {
-        self.bytes.copy_from_slice(value.as_bytes());
-    }
-
-    /// Writes array element `index` over its resolved storage size; the stride
-    /// gap after it keeps its padding.
-    pub(crate) fn write_element(&mut self, index: usize, value: EncodedScalar) {
-        let start = index * self.abi.array_stride;
-        self.bytes[start..start + self.abi.storage_size].copy_from_slice(value.as_bytes());
-    }
-}
-
-fn bitmap_field_key(field: &BitmapField, offset: usize) -> String {
-    match &field.source {
-        BitmapFieldSource::Name(name) => name.clone(),
-        BitmapFieldSource::Value(_) => format!("reserved_{}_{}", offset, field.bits),
+        Ok((width, signed))
     }
 }
