@@ -299,7 +299,7 @@ fn check_allocations(jobs: &[SelectedBlock<'_>]) -> Result<(), MintError> {
         jobs.iter()
             .map(|job| job.plan.resolved.abi().address_unit_bits()),
     )
-    .map_err(OutputError::AddressRangeError)?;
+    .map_err(|error| OutputError::AddressRangeError(error.into_message()))?;
 
     let mut sorted = jobs.iter().collect::<Vec<_>>();
     sorted.sort_by_key(|job| job.plan.allocation.start);

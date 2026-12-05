@@ -305,6 +305,22 @@ impl TryFrom<String> for Abi {
     }
 }
 
+pub(crate) enum AddressUnitError {
+    MixedWidths,
+    InvalidWidth(String),
+}
+
+impl AddressUnitError {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::MixedWidths => {
+                "one output file cannot mix target addressable-unit widths".to_owned()
+            }
+            Self::InvalidWidth(message) => message,
+        }
+    }
+}
+
 pub(crate) fn address_unit_octets(address_unit_bits: usize) -> Result<usize, String> {
     if address_unit_bits == 0 || !address_unit_bits.is_multiple_of(8) {
         return Err(format!(
@@ -316,15 +332,15 @@ pub(crate) fn address_unit_octets(address_unit_bits: usize) -> Result<usize, Str
 
 pub(crate) fn uniform_address_unit_octets(
     widths: impl IntoIterator<Item = usize>,
-) -> Result<usize, String> {
+) -> Result<usize, AddressUnitError> {
     let mut iter = widths.into_iter();
     let Some(first) = iter.next() else {
         return Ok(1);
     };
     if iter.any(|width| width != first) {
-        return Err("one output file cannot mix target addressable-unit widths".to_owned());
+        return Err(AddressUnitError::MixedWidths);
     }
-    address_unit_octets(first)
+    address_unit_octets(first).map_err(AddressUnitError::InvalidWidth)
 }
 
 pub(crate) fn check_unit_multiple(

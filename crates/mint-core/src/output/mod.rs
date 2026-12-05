@@ -3,8 +3,8 @@ pub mod error;
 pub mod report;
 
 use crate::layout::abi::{
-    Abi, address_unit_octets, check_unit_multiple, checked_octet_range, checked_octet_start,
-    uniform_address_unit_octets,
+    Abi, AddressUnitError, address_unit_octets, check_unit_multiple, checked_octet_range,
+    checked_octet_start, uniform_address_unit_octets,
 };
 use crate::layout::header::Header;
 use error::OutputError;
@@ -114,7 +114,10 @@ pub(crate) fn render(
     }
 
     let unit_octets = uniform_address_unit_octets(ranges.iter().map(|r| r.address_unit_bits))
-        .map_err(OutputError::AddressRangeError)?;
+        .map_err(|error| match error {
+            AddressUnitError::MixedWidths => OutputError::HexOutputError(error.into_message()),
+            AddressUnitError::InvalidWidth(message) => OutputError::AddressRangeError(message),
+        })?;
     if !record_width.is_multiple_of(unit_octets) {
         return Err(OutputError::HexOutputError(format!(
             "record width {record_width} octets is not divisible by the target's {unit_octets}-octet addressable unit"
