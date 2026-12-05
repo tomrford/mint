@@ -1,9 +1,10 @@
 use crate::data::DataSource;
 use crate::data::error::DataError;
 use crate::error::MintError;
+use crate::layout::abi::uniform_address_unit_octets;
 use crate::layout::block::Config;
 pub use crate::layout::selection::BlockSelector;
-use crate::layout::selection::{LayoutSelection, SelectedBlock};
+use crate::layout::selection::{LayoutSelection, SelectedBlock, SelectionError};
 use crate::layout::used_values::ValueCollector;
 use crate::output;
 use crate::output::error::OutputError;
@@ -200,10 +201,17 @@ fn build_resolved<'a, S: Deref<Target = dyn DataSource + 'a>>(
     load_data_source: impl FnOnce() -> Result<Option<S>, DataError>,
     start_time: Instant,
 ) -> Result<BuildArtifact, MintError> {
-    let prepared = selection.prepare(|block_name, layout_file, source| MintError::InBlock {
-        block_name,
-        layout_file,
-        source,
+    let prepared = selection.prepare().map_err(|error| match error {
+        SelectionError::Layout(error) => error.into(),
+        SelectionError::InBlock {
+            block,
+            layout_file,
+            source,
+        } => MintError::InBlock {
+            block_name: block,
+            layout_file,
+            source: Box::new((*source).into()),
+        },
     })?;
     let jobs = prepared.blocks().collect::<Vec<_>>();
     check_allocations(&jobs)?;
@@ -287,19 +295,11 @@ fn build_single_bytestream(
 }
 
 fn check_allocations(jobs: &[SelectedBlock<'_>]) -> Result<(), MintError> {
-    let Some(first) = jobs.first() else {
-        return Ok(());
-    };
-    let address_unit_bits = first.plan.resolved.abi().address_unit_bits();
-    if jobs
-        .iter()
-        .any(|job| job.plan.resolved.abi().address_unit_bits() != address_unit_bits)
-    {
-        return Err(OutputError::AddressRangeError(
-            "one output file cannot mix target addressable-unit widths".to_owned(),
-        )
-        .into());
-    }
+    uniform_address_unit_octets(
+        jobs.iter()
+            .map(|job| job.plan.resolved.abi().address_unit_bits()),
+    )
+    .map_err(OutputError::AddressRangeError)?;
 
     let mut sorted = jobs.iter().collect::<Vec<_>>();
     sorted.sort_by_key(|job| job.plan.allocation.start);

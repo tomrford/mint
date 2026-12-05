@@ -1,4 +1,5 @@
 use super::abi::Endianness;
+use super::checksum;
 use super::entry::{LeafEntry, SizeSource, Slot};
 use super::error::{LayoutError, in_field_path};
 use super::header::Header;
@@ -7,7 +8,6 @@ use super::settings::MintConfig;
 use super::used_values::ValueCollector;
 use super::value::{DataValue, ValueSource};
 use crate::data::DataSource;
-use crate::output::checksum;
 use std::borrow::Cow;
 
 use indexmap::IndexMap;

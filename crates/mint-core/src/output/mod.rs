@@ -2,7 +2,10 @@ pub mod checksum;
 pub mod error;
 pub mod report;
 
-use crate::layout::abi::Abi;
+use crate::layout::abi::{
+    Abi, address_unit_octets, check_unit_multiple, checked_octet_range, checked_octet_start,
+    uniform_address_unit_octets,
+};
 use crate::layout::header::Header;
 use error::OutputError;
 
@@ -68,35 +71,11 @@ impl DataRange {
         }
     }
 
-    fn address_unit_octets(&self) -> Result<usize, OutputError> {
-        if self.address_unit_bits == 0 || !self.address_unit_bits.is_multiple_of(8) {
-            return Err(OutputError::AddressRangeError(format!(
-                "addressable unit width must be a positive multiple of 8 bits, got {}",
-                self.address_unit_bits
-            )));
-        }
-        Ok(self.address_unit_bits / 8)
-    }
-
     /// Start address used in standard octet-addressed output formats.
     pub fn output_start_address(&self) -> Result<u32, OutputError> {
-        self.octet_start(self.address_unit_octets()?)
-    }
-
-    fn octet_start(&self, unit_octets: usize) -> Result<u32, OutputError> {
-        let start = u64::from(self.start_address)
-            .checked_mul(unit_octets as u64)
-            .ok_or_else(|| {
-                OutputError::AddressRangeError(
-                    "target start address cannot be represented as an octet address".to_owned(),
-                )
-            })?;
-        u32::try_from(start).map_err(|_| {
-            OutputError::AddressRangeError(format!(
-                "target start address 0x{:08X} with {}-bit addressable units exceeds the 32-bit output address space",
-                self.start_address, self.address_unit_bits
-            ))
-        })
+        let unit_octets =
+            address_unit_octets(self.address_unit_bits).map_err(OutputError::AddressRangeError)?;
+        checked_octet_start(self.start_address, unit_octets).map_err(OutputError::AddressRangeError)
     }
 }
 
@@ -113,22 +92,14 @@ pub fn bytestream_to_datarange(
     }
 
     let unit_octets = abi.address_unit_octets();
-    check_unit_length("block length", header.length as usize, unit_octets)?;
-    check_unit_length("bytestream length", bytestream.len(), unit_octets)?;
+    check_unit_multiple("block length", header.length as usize, unit_octets)
+        .map_err(OutputError::AddressRangeError)?;
+    check_unit_multiple("bytestream length", bytestream.len(), unit_octets)
+        .map_err(OutputError::AddressRangeError)?;
+    checked_octet_start(header.start_address, unit_octets)
+        .map_err(OutputError::AddressRangeError)?;
 
-    let range = DataRange::from_block(bytestream, header, abi);
-    range.octet_start(unit_octets)?;
-    Ok(range)
-}
-
-fn check_unit_length(what: &str, len: usize, unit_octets: usize) -> Result<(), OutputError> {
-    if len.is_multiple_of(unit_octets) {
-        Ok(())
-    } else {
-        Err(OutputError::AddressRangeError(format!(
-            "{what} {len} octets is not divisible by the {unit_octets}-octet addressable unit"
-        )))
-    }
+    Ok(DataRange::from_block(bytestream, header, abi))
 }
 
 pub(crate) fn render(
@@ -142,19 +113,8 @@ pub(crate) fn render(
         ));
     }
 
-    let unit_octets = if let Some(first) = ranges.first() {
-        if ranges
-            .iter()
-            .any(|range| range.address_unit_bits != first.address_unit_bits)
-        {
-            return Err(OutputError::HexOutputError(
-                "one output file cannot mix target addressable-unit widths".to_owned(),
-            ));
-        }
-        first.address_unit_octets()?
-    } else {
-        1
-    };
+    let unit_octets = uniform_address_unit_octets(ranges.iter().map(|r| r.address_unit_bits))
+        .map_err(OutputError::AddressRangeError)?;
     if !record_width.is_multiple_of(unit_octets) {
         return Err(OutputError::HexOutputError(format!(
             "record width {record_width} octets is not divisible by the target's {unit_octets}-octet addressable unit"
@@ -166,23 +126,18 @@ pub(crate) fn render(
 
     for range in ranges {
         let len = range.bytestream.len();
-        check_unit_length("bytestream length", len, unit_octets)?;
-        let output_start = range.octet_start(unit_octets)?;
-        let end = u64::from(output_start) + len as u64;
-        if end > u64::from(u32::MAX) + 1 {
-            return Err(OutputError::AddressRangeError(format!(
-                "octet-addressed output range 0x{output_start:08X}-0x{:08X} exceeds the 32-bit address space",
-                end.saturating_sub(1)
-            )));
-        }
+        check_unit_multiple("bytestream length", len, unit_octets)
+            .map_err(OutputError::AddressRangeError)?;
+        let allocation = checked_octet_range(range.start_address, len as u64, unit_octets)
+            .map_err(OutputError::AddressRangeError)?;
         bf.add_bytes(
             range.bytestream.as_slice(),
-            Some(output_start as usize),
+            Some(allocation.start as usize),
             false,
         )
         .map_err(|e| OutputError::HexOutputError(format!("Failed to add bytes: {}", e)))?;
 
-        max_end = max_end.max(end);
+        max_end = max_end.max(allocation.end);
     }
 
     match format {

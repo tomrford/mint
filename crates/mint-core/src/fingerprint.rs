@@ -1,7 +1,7 @@
 use crate::layout;
 use crate::layout::block::Config;
 use crate::layout::error::LayoutError;
-use crate::layout::selection::{BlockSelector, plan_layout, select_blocks};
+use crate::layout::selection::{BlockSelector, plan_layout, select_block, select_blocks};
 use std::path::Path;
 
 /// A block's deterministic 64-bit ABI fingerprint.
@@ -27,10 +27,12 @@ pub fn calculate(config: &Config) -> Result<Vec<BlockFingerprint>, LayoutError> 
 /// Calculate one block's fingerprint, fully validating that block and resolving
 /// the ABIs of its fingerprint targets.
 pub fn calculate_block(config: &Config, name: &str) -> Result<BlockFingerprint, LayoutError> {
-    let Some(fingerprint) = calculate_selected(config, Some(name), None)?.pop() else {
-        unreachable!("named block selection always yields one block");
-    };
-    Ok(fingerprint)
+    let (block_name, block) = select_block(config, name, None)?;
+    let resolved = plan_layout(config, [(block_name, block)], true)?;
+    Ok(BlockFingerprint {
+        block: block_name.to_owned(),
+        value: resolved.fingerprints[block_name],
+    })
 }
 
 /// Load a layout and calculate the selected block fingerprints.
