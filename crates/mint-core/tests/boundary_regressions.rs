@@ -156,16 +156,100 @@ checksum_two = {{ checksum = "crc32", type = "u32" }}
             }
             let hex = artifact.render(OutputFormat::Hex, 16).expect("HEX renders");
             assert_eq!(hex, expected_hex);
-            std::fs::write(common::unique_out_path(abi, "hex"), hex).expect("write HEX artifact");
-            if let Some(report) = artifact.used_values {
-                std::fs::write(
-                    common::unique_out_path(abi, "json"),
-                    serde_json::to_vec_pretty(&report).unwrap(),
-                )
-                .expect("write captured-values artifact");
-            }
         }
     }
+}
+
+#[test]
+fn non_reflected_crc32_mpeg2_checksum_builds_expected_bytes() {
+    let config = layout::parse_toml_layout(
+        r#"
+[mint]
+abi = "generic-be"
+[mint.checksum.mpeg2]
+polynomial = 0x04C11DB7
+start = 0xFFFFFFFF
+xor_out = 0x00000000
+ref_in = false
+ref_out = false
+[block.header]
+start_address = 0x1000
+length = 12
+[block.data]
+payload = { value = "12345678", type = "u8", SIZE = 8 }
+crc = { checksum = "mpeg2", type = "u32" }
+"#,
+    )
+    .expect("layout parses");
+
+    let artifact = build::build_from_layouts(BuildFromLayoutsRequest {
+        layouts: vec![NamedLayout {
+            name: PathBuf::from("mpeg2.toml"),
+            config,
+        }],
+        blocks: vec![BlockSelector::named("mpeg2.toml", "block")],
+        data_source: None,
+        strict: true,
+        capture_values: false,
+    })
+    .expect("block builds");
+
+    assert_eq!(artifact.stats.block_stats[0].checksum_values, [0x49E3_C2FB]);
+    assert_eq!(
+        artifact.ranges[0].bytestream,
+        [
+            b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', 0x49, 0xE3, 0xC2, 0xFB
+        ]
+    );
+}
+
+#[test]
+fn renders_motorola_srecord_address_widths_and_ihex32() {
+    let build_u32 = |start_address: u32, value: u32| {
+        let config = layout::parse_toml_layout(&format!(
+            r#"
+[mint]
+abi = "generic-be"
+[block.header]
+start_address = 0x{start_address:X}
+length = 4
+[block.data]
+word = {{ value = 0x{value:X}, type = "u32" }}
+"#
+        ))
+        .expect("layout parses");
+        build::build_from_layouts(BuildFromLayoutsRequest {
+            layouts: vec![NamedLayout {
+                name: PathBuf::from("output.toml"),
+                config,
+            }],
+            blocks: vec![BlockSelector::named("output.toml", "block")],
+            data_source: None,
+            strict: true,
+            capture_values: false,
+        })
+        .expect("block builds")
+    };
+
+    for (start_address, value, expected_data) in [
+        (0x0000_1000, 0x1234_5678, "S107100012345678D4"),
+        (0x0001_0000, 0xDEAD_BEEF, "S208010000DEADBEEFBE"),
+        (0x0100_0000, 0xCAFE_BABE, "S30901000000CAFEBABEB5"),
+    ] {
+        let rendered = build_u32(start_address, value)
+            .render(OutputFormat::Mot, 16)
+            .expect("S-Record renders");
+        assert_eq!(
+            rendered,
+            format!("{expected_data}\nS5030001FB"),
+            "unexpected S-Record for start_address 0x{start_address:X}"
+        );
+    }
+
+    let ihex32 = build_u32(0x0002_0010, 0xAABB_CCDD)
+        .render(OutputFormat::Hex, 16)
+        .expect("IHex32 renders");
+    assert_eq!(ihex32, ":020000040002F8\n:04001000AABBCCDDDE\n:00000001FF");
 }
 
 #[test]

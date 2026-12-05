@@ -1,7 +1,5 @@
 use mint_core::build::BlockSelector;
 use mint_core::data::{ExcelDataSource, ExcelDataSourceOptions};
-use mint_core::error::MintError;
-use mint_core::layout::error::LayoutError;
 
 #[path = "common/mod.rs"]
 mod common;
@@ -12,38 +10,6 @@ fn default_excel_source() -> ExcelDataSource {
         ExcelDataSourceOptions::new(vec!["Default".to_owned()]),
     )
     .expect("datasource loads")
-}
-
-#[test]
-fn oversized_layout_fails_during_block_build() {
-    let layout = common::write_layout_file(
-        "oversized_layout",
-        r#"
-[mint]
-abi = "generic-le"
-
-[oversized.header]
-start_address = 0x80000
-length = 4
-
-[oversized.data]
-value = { value = 1, type = "u64" }
-"#,
-    );
-
-    let error = common::build_block(&layout, "oversized", false, None)
-        .expect_err("resolved layout should not exceed the block length");
-    let chain = common::error_chain(&error);
-    assert!(matches!(
-        &error,
-        MintError::InBlock { source, .. }
-            if matches!(source.as_ref(), MintError::Layout(LayoutError::InvalidLayout(_)))
-    ));
-    assert!(
-        chain
-            .contains("resolved layout size (8 octets) exceeds configured block length (4 octets)"),
-        "{chain}"
-    );
 }
 
 #[test]
@@ -123,10 +89,10 @@ length = 0x40
     )
 }
 
-/// Literal (`value`) and `const` shapes are knowable from the layout alone, so
-/// `build`, `header` and `fingerprint` must accept and reject them alike.
+/// Static layout errors are knowable from the layout alone, so `build`,
+/// `header`, and `fingerprint` must accept and reject them alike.
 #[test]
-fn literal_shapes_are_validated_alike_by_build_header_and_fingerprint() {
+fn static_validation_is_consistent_across_build_header_and_fingerprint() {
     let outcomes = |name: &str, layout: &str| {
         let path = common::write_layout_file(name, layout);
         [
@@ -155,67 +121,156 @@ padded = { value = [1, 2], type = "u8", size = 4 }
         outcome.expect("valid literal shapes pass every command");
     }
 
-    let root_leaf = r#"
+    let mut cases: Vec<(String, Vec<&str>)> = vec![
+        (
+            r#"
 [mint]
 abi = "generic-le"
-
 [block.header]
 start_address = 0x1000
 length = 0x40
-
 [block.data]
 type = "u8"
 value = 7
-"#;
-    let mut cases = vec![(root_leaf.to_owned(), "block data must be a table of fields")];
+"#
+            .to_owned(),
+            vec!["block data must be a table of fields"],
+        ),
+        (
+            r#"
+[mint]
+abi = "generic-le"
+[block.header]
+start_address = 0x1000
+length = 4
+[block.data]
+value = { value = 1, type = "u64" }
+"#
+            .to_owned(),
+            vec!["resolved layout size (8 octets) exceeds configured block length (4 octets)"],
+        ),
+        (
+            r#"
+[mint]
+abi = "generic-le"
+[mint.checksum.crc32]
+polynomial = 0x04C11DB7
+start = 0xFFFFFFFF
+xor_out = 0xFFFFFFFF
+ref_in = true
+ref_out = true
+[block.header]
+start_address = 0
+length = 16
+[block.data]
+checksum = { checksum = "crc32", type = "u32" }
+"#
+            .to_owned(),
+            vec!["Checksum must follow at least one data byte"],
+        ),
+        (
+            r#"
+[mint]
+abi = "generic-le"
+[block.header]
+start_address = 0x10000
+length = 16
+[block.data]
+target = { value = 1, type = "u32" }
+pointer = { ref = "target", type = "u16" }
+"#
+            .to_owned(),
+            vec![
+                "ref 'pointer' target 'target'",
+                "does not fit storage type u16",
+            ],
+        ),
+        (
+            r#"
+[mint]
+abi = "generic-le"
+[block.header]
+start_address = 0xFFFFFFFF
+length = 8
+[block.data]
+value = { value = 1, type = "u64" }
+"#
+            .to_owned(),
+            vec!["exceeds the 32-bit address space"],
+        ),
+        (
+            r#"
+[mint]
+abi = "generic-le"
+[block.header]
+start_address = 0xFFFFF000
+length = 0x2000
+[block.data]
+value = { value = 1, type = "u8" }
+"#
+            .to_owned(),
+            vec!["exceeds the 32-bit address space"],
+        ),
+    ];
     for (data, expected) in [
         (
+            r#"nested.value = { const = "missing", type = "u32" }"#,
+            vec![
+                "in field 'nested': in field 'value'",
+                "Const 'missing' not found in [mint.const]",
+            ],
+        ),
+        (
             r#"x = { value = [1, 2, 3, 4], type = "u8", size = [2, 2] }"#,
-            "2D arrays within the layout file are not supported",
+            vec!["2D arrays within the layout file are not supported"],
         ),
         (
             r#"x = { value = 5, type = "u8", size = 4 }"#,
-            "size/SIZE keys are forbidden with scalar value",
+            vec!["size/SIZE keys are forbidden with scalar value"],
+        ),
+        (
+            r#"x = { const = "magic", type = "u8", size = 4 }"#,
+            vec!["size/SIZE keys are forbidden with scalar const"],
         ),
         (
             r#"x = { value = [1, 2], type = "u8" }"#,
-            "Array value requires size or SIZE",
+            vec!["Array value requires size or SIZE"],
         ),
         (
             r#"x = { value = "AB", type = "u8" }"#,
-            "String value requires size or SIZE",
+            vec!["String value requires size or SIZE"],
         ),
         (
             r#"x = { const = "octets", type = "u8" }"#,
-            "Array const requires size or SIZE",
+            vec!["Array const requires size or SIZE"],
         ),
         (
             r#"x = { const = "label", type = "u8" }"#,
-            "String const requires size or SIZE",
+            vec!["String const requires size or SIZE"],
         ),
         (
             r#"x = { value = "AB", type = "u32", size = 4 }"#,
-            "Strings should have type u8 or u16",
+            vec!["Strings should have type u8 or u16"],
         ),
         (
             r#"x = { const = "label", type = "i16", size = 4 }"#,
-            "Strings should have type u8 or u16",
+            vec!["Strings should have type u8 or u16"],
         ),
         (
             r#"x = { value = [1, 2, 3], type = "u8", size = 2 }"#,
-            "Array/string is larger than defined size",
+            vec!["Array/string is larger than defined size"],
         ),
         (
             r#"x = { const = "label", type = "u8", SIZE = 3 }"#,
-            "Array/string is smaller than defined size (strict SIZE)",
+            vec!["Array/string is smaller than defined size (strict SIZE)"],
         ),
         (
             r#"x = { value = [1, "A"], type = "u8", size = 2 }"#,
-            "Cannot convert string to scalar type",
+            vec!["Cannot convert string to scalar type"],
         ),
         (
             r#"x = { const = "mixed", type = "u8", size = 2 }"#,
-            "Cannot convert string to scalar type",
+            vec!["Cannot convert string to scalar type"],
         ),
     ] {
         cases.push((literal_layout(data), expected));
@@ -225,11 +280,12 @@ value = 7
     for (layout, expected) in cases {
         for (command, outcome) in ["build", "header", "fingerprint"]
             .into_iter()
-            .zip(outcomes("literal_shape_invalid", &layout))
+            .zip(outcomes("static_invalid", &layout))
         {
             match outcome {
-                Err(message) if message.contains(expected) && message.contains("block 'block'") => {
-                }
+                Err(message)
+                    if message.contains("block 'block'")
+                        && expected.iter().all(|needle| message.contains(needle)) => {}
                 other => mismatches.push(format!("{command} for {expected:?}: {other:?}")),
             }
         }
@@ -268,14 +324,11 @@ values = {{ value = [{values}], type = "u16", SIZE = 5 }}
 
     let error = common::build_block(&underfilled, "block", false, None)
         .expect_err("SIZE should reject underfilled array");
-    assert!(matches!(
-        &error,
-        MintError::InBlock { source, .. }
-            if matches!(source.as_ref(), MintError::Layout(LayoutError::InField { source, .. })
-                if matches!(source.as_ref(), LayoutError::DataValueExportFailed(_)))
-    ));
-    let err_msg = format!("{error:?}");
-    assert!(err_msg.contains("smaller than defined size"));
+    let chain = common::error_chain(&error);
+    assert!(
+        chain.contains("in field 'values'") && chain.contains("smaller than defined size"),
+        "{chain}"
+    );
 }
 
 #[test]

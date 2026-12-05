@@ -19,13 +19,13 @@ mod visuals;
 use std::error::Error;
 use std::process::ExitCode;
 
-use args::{Args, Cli, Command, GUIDE_TEXT};
+use args::{Cli, Command, GUIDE_TEXT};
 use clap::Parser;
 use mint_core::error::MintError;
 
 fn main() -> ExitCode {
     match Cli::parse().command {
-        Command::Build(args) => run_command(|| run_build(&args)),
+        Command::Build(args) => run_command(|| commands::build(&args)),
         Command::Header(args) => run_command(|| commands::header(&args)),
         Command::Fingerprint(args) => run_command(|| commands::fingerprint(&args)),
         Command::Abi(args) => {
@@ -52,24 +52,4 @@ fn run_command(command: impl FnOnce() -> Result<(), MintError>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-fn run_build(args: &Args) -> Result<(), MintError> {
-    if !args.output.quiet
-        && let Some(warning) = args.output.extension_warning()
-    {
-        eprintln!("warning: {warning}");
-    }
-
-    let stats = commands::build(args)?;
-
-    if !args.output.quiet {
-        if args.output.stats {
-            visuals::print_detailed(&stats);
-        } else {
-            visuals::print_summary(&stats);
-        }
-    }
-
-    Ok(())
 }

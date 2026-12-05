@@ -107,14 +107,18 @@ fn abi_show_reports_profile_layout_rules() {
         "family: generic-natural",
         "byte order: little",
         "target addressable unit: 8 bits",
-        "output addresses: octet addresses",
-        "aggregate rules:",
-        "type  storage  alignment  stride  C type",
-        "u64",
-        "all sizes, alignments and strides are in octets",
     ] {
         assert!(generic.contains(expected), "missing {expected}: {generic}");
     }
+    assert_eq!(
+        generic
+            .lines()
+            .find(|line| line.starts_with("u64"))
+            .expect("generic u64 row")
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["u64", "8", "8", "8", "uint64_t"]
+    );
 
     let tricore = show("tricore-eabi-le");
     assert_eq!(
@@ -345,18 +349,6 @@ value = { value = 2, type = "u8" }
 }
 
 #[test]
-fn missing_command_reports_top_level_usage() {
-    let output = mint_command().output().expect("mint should run");
-
-    assert!(!output.status.success());
-    let stderr = String::from_utf8(output.stderr).expect("stderr is utf8");
-
-    assert!(stderr.contains("Usage: mint <COMMAND>"));
-    assert!(stderr.contains("Run `mint <COMMAND> --help` for command options"));
-    assert!(stderr.contains("`mint skill`"), "{stderr}");
-}
-
-#[test]
 fn explicit_build_invocation_writes_excel_values() {
     let out = common::unique_out_path("build", "hex");
 
@@ -434,43 +426,6 @@ value = { value = 1, type = "u16" }
     ));
     assert!(!out.exists(), "render failure wrote output");
     assert!(!report.exists(), "render failure wrote used values");
-}
-
-#[test]
-fn equivalent_output_and_report_paths_are_rejected_without_writing() {
-    let raw_path = common::unique_out_path("output-report-collision", "hex");
-    #[cfg(windows)]
-    let path = raw_path;
-    #[cfg(not(windows))]
-    let path = raw_path
-        .parent()
-        .expect("output parent")
-        .canonicalize()
-        .expect("canonical output parent")
-        .join(raw_path.file_name().expect("output file name"));
-    let relative = path.file_name().expect("output file name");
-    let block = format!(
-        "{}/../mint-core/tests/data/blocks.toml#simple_block",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    for existing in [false, true] {
-        if existing {
-            std::fs::write(&path, "keep me").expect("write sentinel");
-        }
-        let output = mint_command()
-            .current_dir(path.parent().expect("output parent"))
-            .args(["build", &block])
-            .arg("--out")
-            .arg(relative)
-            .arg("--export-json")
-            .arg(&path)
-            .output()
-            .expect("mint build should run");
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("overlaps input or output"));
-        let contents = std::fs::read_to_string(&path).ok();
-        assert_eq!(contents.as_deref(), existing.then_some("keep me"));
-    }
 }
 
 #[test]
@@ -552,7 +507,11 @@ fn outputs_cannot_replace_layout_or_data_inputs() {
 fn output_aliases_are_rejected_before_either_file_is_written() {
     let root = common::unique_out_path("output-aliases", "dir");
     std::fs::create_dir_all(root.join("sub")).unwrap();
-    let path = root.join("out.hex");
+    #[cfg(windows)]
+    let canonical_root = root.clone();
+    #[cfg(not(windows))]
+    let canonical_root = root.canonicalize().unwrap();
+    let path = canonical_root.join("out.hex");
     let mut aliases = vec![root.join("sub/../out.hex"), path.join("report.json")];
     #[cfg(unix)]
     {
@@ -569,6 +528,32 @@ fn output_aliases_are_rejected_before_either_file_is_written() {
             .output()
             .expect("mint build should run")
     };
+    let abs_block = format!(
+        "{}/../mint-core/tests/data/blocks.toml#simple_block",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let relative = std::path::Path::new("out.hex");
+    for existing in [false, true] {
+        if existing {
+            std::fs::write(&path, "keep me").unwrap();
+        }
+        let output = mint_command()
+            .current_dir(&canonical_root)
+            .args(["build", &abs_block])
+            .arg("--out")
+            .arg(relative)
+            .arg("--export-json")
+            .arg(&path)
+            .output()
+            .expect("mint build should run");
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("overlaps input or output"));
+        assert_eq!(
+            std::fs::read_to_string(&path).ok().as_deref(),
+            existing.then_some("keep me")
+        );
+    }
+    std::fs::remove_file(&path).unwrap();
     for alias in aliases {
         let output = build(&path, &alias);
         assert!(!output.status.success());

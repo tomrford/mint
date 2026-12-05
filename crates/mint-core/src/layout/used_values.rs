@@ -4,23 +4,23 @@ use crate::layout::error::LayoutError;
 use crate::layout::value::DataValue;
 
 #[derive(Debug, Default)]
-pub struct ValueCollector {
+pub(crate) struct ValueCollector {
     root: Option<Map<String, Value>>,
 }
 
 impl ValueCollector {
-    pub fn new(enabled: bool) -> Self {
+    pub(crate) fn new(enabled: bool) -> Self {
         Self {
             root: enabled.then(Map::new),
         }
     }
 
-    pub fn into_value(self) -> Option<Value> {
+    pub(crate) fn into_value(self) -> Option<Value> {
         self.root.map(Value::Object)
     }
 
     /// Records `value` under the dotted field `path` when capture is enabled.
-    pub fn record_value(
+    pub(crate) fn record_value(
         &mut self,
         path: &str,
         value: impl FnOnce() -> Result<Value, LayoutError>,
@@ -31,12 +31,12 @@ impl ValueCollector {
         }
     }
 
-    pub fn enabled(&self) -> bool {
+    pub(crate) fn enabled(&self) -> bool {
         self.root.is_some()
     }
 }
 
-pub fn data_value_to_json(value: &DataValue) -> Result<Value, LayoutError> {
+pub(crate) fn data_value_to_json(value: &DataValue) -> Result<Value, LayoutError> {
     match value {
         DataValue::Bool(v) => Ok(Value::Number(Number::from(if *v { 1 } else { 0 }))),
         DataValue::U64(v) => Ok(Value::Number(Number::from(*v))),
@@ -50,7 +50,7 @@ pub fn data_value_to_json(value: &DataValue) -> Result<Value, LayoutError> {
     }
 }
 
-pub fn i128_to_json(value: i128) -> Result<Value, LayoutError> {
+pub(crate) fn i128_to_json(value: i128) -> Result<Value, LayoutError> {
     if value >= 0 {
         let unsigned = u64::try_from(value).map_err(|_| {
             LayoutError::DataValueExportFailed("Value out of range for JSON number.".to_owned())
@@ -64,7 +64,7 @@ pub fn i128_to_json(value: i128) -> Result<Value, LayoutError> {
     }
 }
 
-pub fn array_to_json(values: &[DataValue]) -> Result<Value, LayoutError> {
+pub(crate) fn array_to_json(values: &[DataValue]) -> Result<Value, LayoutError> {
     let mut out = Vec::with_capacity(values.len());
     for value in values {
         out.push(data_value_to_json(value)?);
@@ -72,7 +72,7 @@ pub fn array_to_json(values: &[DataValue]) -> Result<Value, LayoutError> {
     Ok(Value::Array(out))
 }
 
-pub fn array_2d_to_json(values: &[Vec<DataValue>]) -> Result<Value, LayoutError> {
+pub(crate) fn array_2d_to_json(values: &[Vec<DataValue>]) -> Result<Value, LayoutError> {
     let mut out = Vec::with_capacity(values.len());
     for row in values {
         out.push(array_to_json(row)?);

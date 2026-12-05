@@ -94,22 +94,6 @@ field = { const = "missing", type = "u32" }
 }
 
 #[test]
-fn const_rejects_scalar_size() {
-    let path = common::write_layout_file(
-        "const_scalar_size",
-        &const_layout(
-            r#"
-field = { const = "magic", type = "u8", size = 4 }
-"#,
-        ),
-    );
-    let err = common::build_block(&path, "block", false, None).unwrap_err();
-    let chain = common::error_chain(&err);
-
-    assert!(chain.contains("scalar const"), "{chain}");
-}
-
-#[test]
 fn const_rejects_collision_with_promoted_header_name() {
     let path = common::write_layout_file(
         "const_collision",

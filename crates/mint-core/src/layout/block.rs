@@ -104,7 +104,8 @@ impl<'de> Deserialize<'de> for Config {
                         }
                         mint = Some(map.next_value()?);
                     } else {
-                        super::validate_c_identifier(&name, "block").map_err(M::Error::custom)?;
+                        super::validate_c_identifier(&name, super::IdentifierKind::Block)
+                            .map_err(M::Error::custom)?;
                         blocks.insert(name, map.next_value()?);
                     }
                 }
@@ -158,7 +159,8 @@ impl<'de> Deserialize<'de> for Entry {
 
         let mut branch = IndexMap::with_capacity(table.len());
         for (name, value) in table {
-            super::validate_c_identifier(&name, "field").map_err(D::Error::custom)?;
+            super::validate_c_identifier(&name, super::IdentifierKind::Field)
+                .map_err(D::Error::custom)?;
             let entry = value
                 .try_into()
                 .map_err(|error| D::Error::custom(format!("in data field '{name}': {error}")))?;

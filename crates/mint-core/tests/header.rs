@@ -122,28 +122,35 @@ fn rejects_invalid_header_include_tokens() {
 
 #[test]
 fn combined_layouts_require_identical_effective_include_lists() {
-    for (first, second, matches) in [
+    for (first, second, expected_includes) in [
         (
             "",
             "[mint.header]\nincludes = ['<limits.h>', '<stddef.h>', '<stdint.h>']",
-            true,
+            Some(
+                [
+                    "#include <limits.h>",
+                    "#include <stddef.h>",
+                    "#include <stdint.h>",
+                ]
+                .as_slice(),
+            ),
         ),
         (
             "[mint.header]\nincludes = ['\"types.h\"']",
             "[mint.header]\nincludes = ['\"types.h\"']",
-            true,
+            Some(["#include \"types.h\""].as_slice()),
         ),
         (
             "[mint.header]\nincludes = []",
             "[mint.header]\nincludes = []",
-            true,
+            Some([].as_slice()),
         ),
-        ("", "[mint.header]\nincludes = ['\"types.h\"']", false),
-        ("[mint.header]\nincludes = []", "", false),
+        ("", "[mint.header]\nincludes = ['\"types.h\"']", None),
+        ("[mint.header]\nincludes = []", "", None),
         (
             "[mint.header]\nincludes = ['<a.h>', '<b.h>']",
             "[mint.header]\nincludes = ['<b.h>', '<a.h>']",
-            false,
+            None,
         ),
     ] {
         let first_path =
@@ -154,9 +161,8 @@ fn combined_layouts_require_identical_effective_include_lists() {
             BlockSelector::all(&first_path),
             BlockSelector::all(&second_path),
         ]);
-        if matches {
+        if let Some(expected_includes) = expected_includes {
             let header = result.unwrap();
-            let single = mint_core::header::generate(&[BlockSelector::all(&first_path)]).unwrap();
             assert!(header.contains("} first_t;"));
             assert!(header.contains("} second_t;"));
             assert_eq!(
@@ -164,10 +170,7 @@ fn combined_layouts_require_identical_effective_include_lists() {
                     .lines()
                     .filter(|line| line.starts_with("#include"))
                     .collect::<Vec<_>>(),
-                single
-                    .lines()
-                    .filter(|line| line.starts_with("#include"))
-                    .collect::<Vec<_>>()
+                expected_includes
             );
         } else {
             let message = common::error_chain(&result.unwrap_err());
@@ -428,48 +431,6 @@ value = { value = 2, type = "u8" }
 "#,
     );
     assert!(block_collision.contains("both convert to macro prefix 'FOO_BAR'"));
-}
-
-#[test]
-fn delegates_dangling_const_and_oversized_block_validation() {
-    let oversized = error(
-        "header-oversized",
-        r#"
-[mint]
-abi = "generic-le"
-[block.header]
-start_address = 0
-length = 4
-[block.data]
-value = { value = 1, type = "u64" }
-"#,
-    );
-    assert!(
-        oversized
-            .contains("resolved layout size (8 octets) exceeds configured block length (4 octets)"),
-        "{oversized}"
-    );
-
-    let missing_const = error(
-        "header-missing-const",
-        r#"
-[mint]
-abi = "generic-le"
-[block.header]
-start_address = 0
-length = 16
-[block.data]
-nested.value = { const = "missing", type = "u32" }
-"#,
-    );
-    assert!(
-        missing_const.contains("in field 'nested': in field 'value'"),
-        "{missing_const}"
-    );
-    assert!(
-        missing_const.contains("Const 'missing' not found in [mint.const]"),
-        "{missing_const}"
-    );
 }
 
 #[test]

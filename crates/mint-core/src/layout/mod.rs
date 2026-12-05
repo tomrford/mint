@@ -51,10 +51,26 @@ fn parse_toml_layout_with_context(text: &str, context: &str) -> Result<Config, L
         .map_err(|e| LayoutError::FileError(format!("failed to parse {}: {}", context, e)))
 }
 
-pub(crate) fn validate_c_identifier(name: &str, kind: &str) -> Result<(), String> {
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum IdentifierKind {
+    Block,
+    Field,
+}
+
+impl IdentifierKind {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Field => "field",
+        }
+    }
+}
+
+pub(crate) fn validate_c_identifier(name: &str, kind: IdentifierKind) -> Result<(), String> {
+    let label = kind.label();
     if name.contains('.') {
         return Err(format!(
-            "quoted dotted {kind} name '{name}' would create a flat field with no C struct equivalent; use a nested table instead"
+            "quoted dotted {label} name '{name}' would create a flat field with no C struct equivalent; use a nested table instead"
         ));
     }
 
@@ -64,10 +80,10 @@ pub(crate) fn validate_c_identifier(name: &str, kind: &str) -> Result<(), String
         .is_some_and(|character| character == '_' || character.is_ascii_alphabetic());
     if !valid_start || !chars.all(|character| character == '_' || character.is_ascii_alphanumeric())
     {
-        return Err(format!("{kind} name '{name}' is not a valid C identifier"));
+        return Err(format!("{label} name '{name}' is not a valid C identifier"));
     }
     if C_KEYWORDS.contains(&name) {
-        return Err(format!("{kind} name '{name}' is a C keyword"));
+        return Err(format!("{label} name '{name}' is a C keyword"));
     }
     let reserved_underscore = name.starts_with("__")
         || name.strip_prefix('_').is_some_and(|suffix| {
@@ -76,9 +92,9 @@ pub(crate) fn validate_c_identifier(name: &str, kind: &str) -> Result<(), String
                 .next()
                 .is_some_and(|character| character.is_ascii_uppercase())
         })
-        || (kind == "block" && name.starts_with('_'));
+        || (kind == IdentifierKind::Block && name.starts_with('_'));
     if reserved_underscore {
-        return Err(format!("{kind} name '{name}' is reserved by C"));
+        return Err(format!("{label} name '{name}' is reserved by C"));
     }
     Ok(())
 }

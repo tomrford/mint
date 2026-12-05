@@ -1,7 +1,5 @@
 use mint_core::build::{self, BlockSelector, BuildFromLayoutsRequest, BuildRequest, NamedLayout};
-use mint_core::data::{DataSource, JsonDataSource};
 use mint_core::layout;
-use mint_core::layout::value::DataValue;
 use mint_core::output::OutputFormat;
 use std::path::PathBuf;
 
@@ -43,43 +41,6 @@ fn build_deduplicates_equivalent_layout_paths() {
         capture_values: false,
     })
     .expect_err("invalid trailing-slash spelling must not reuse a cached valid selector");
-}
-
-#[test]
-fn build_rejects_range_that_exceeds_address_space() {
-    let config = layout::parse_toml_layout(
-        r#"
-[mint]
-abi = "generic-le"
-
-[oversized.header]
-start_address = 0xFFFFFFF0
-length = 0x20
-
-[oversized.data]
-value = { value = 1, type = "u8" }
-"#,
-    )
-    .expect("layout string should parse");
-
-    let error = build::build_from_layouts(BuildFromLayoutsRequest {
-        layouts: vec![NamedLayout {
-            name: PathBuf::from("overflow.toml"),
-            config,
-        }],
-        blocks: vec![BlockSelector::named("overflow.toml", "oversized")],
-        data_source: None,
-        strict: false,
-        capture_values: false,
-    })
-    .expect_err("oversized range should be rejected");
-
-    let message = common::error_chain(&error);
-    assert!(
-        message.contains("block 'oversized' from 'overflow.toml'")
-            && message.contains("exceeds the 32-bit address space"),
-        "unexpected error: {message}"
-    );
 }
 
 #[test]
@@ -163,41 +124,6 @@ label = {{ value = "Aé", type = "u16", size = 3 }}
 }
 
 #[test]
-fn strings_reject_non_byte_storage_types() {
-    let config = layout::parse_toml_layout(
-        r#"
-[mint]
-abi = "generic-le"
-
-[block.header]
-start_address = 0
-length = 2
-
-[block.data]
-label = { value = "A", type = "i16", size = 1 }
-"#,
-    )
-    .expect("layout string should parse");
-
-    let error = build::build_from_layouts(BuildFromLayoutsRequest {
-        layouts: vec![NamedLayout {
-            name: PathBuf::from("invalid-string.toml"),
-            config,
-        }],
-        blocks: vec![BlockSelector::named("invalid-string.toml", "block")],
-        data_source: None,
-        strict: false,
-        capture_values: false,
-    })
-    .expect_err("non-u8/u16 string storage should fail");
-
-    assert!(
-        common::error_chain(&error).contains("Strings should have type u8 or u16."),
-        "{error}"
-    );
-}
-
-#[test]
 fn c28x_rejects_scaled_output_address_overflow() {
     let config = layout::parse_toml_layout(
         r#"
@@ -230,22 +156,4 @@ value = { value = 1, type = "u16" }
         common::error_chain(&error).contains("octet-addressed output range"),
         "{error}"
     );
-}
-
-#[test]
-fn json_source_accepts_parsed_values() {
-    let variants = vec!["Default".to_owned()];
-    let json_source = JsonDataSource::from_value(
-        serde_json::json!({"Default": {"Flag": true, "Value": 7}}),
-        &variants,
-    )
-    .expect("json data source should load");
-
-    match json_source
-        .retrieve_single_value("Value")
-        .expect("json value should resolve")
-    {
-        DataValue::U64(value) => assert_eq!(value, 7),
-        other => panic!("unexpected JSON value: {other:?}"),
-    }
 }

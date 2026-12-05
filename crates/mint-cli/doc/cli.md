@@ -13,33 +13,11 @@ mint header layout.toml -o layout.h
 
 ## Build output
 
-`mint build` writes every selected block into one file and rejects blocks whose address ranges overlap. It refuses to write the output over an input file, and warns when the output extension suggests the other format. Data-source options are described in [sources.md](sources.md) (`mint skill sources`).
+`mint build` writes every selected block into one file and rejects blocks whose address ranges overlap. It refuses to overwrite an input file or write two outputs to the same path, and warns when the output extension suggests the other format. Data-source options are described in [sources.md](sources.md) (`mint skill sources`).
 
 `--export-json` writes the values each block used, nested by layout file, block and field path. Scalar and array entries show selected inputs, bitmap entries show the clamped sub-field values, and generated fields show their computed values. Bitmap keys use source names or `reserved_<bit offset>_<bits>` for literals. When a key repeats, the later sub-field uses `bits_<bit offset>_<bits>`, with underscores appended as needed to make it unique.
 
-`--stats` prints a summary and one row per block; for `doc/examples/block.toml` with `doc/examples/data.xlsx`:
-
-```text
-+------------------+-----------+
-| Build Summary    |           |
-+==============================+
-| Blocks Processed | 2         |
-|------------------+-----------|
-| Total Allocated  | 512 bytes |
-|------------------+-----------|
-| Total Reserved   | 112 bytes |
-|------------------+-----------|
-| Space Reserved   | 21.9%     |
-+------------------+-----------+
-
-+-------------------+------------------------------+----------------------------+----------------+----------------+
-| Block             | Address Range (target units) | Reserved/Allocated (bytes) | Space Reserved | Checksum Value |
-+=================================================================================================================+
-| block.toml#config | 0x8000-0x80FF                | 64 bytes/256 bytes         | 25.0%          | 0x5207F46D     |
-|-------------------+------------------------------+----------------------------+----------------+----------------|
-| block.toml#data   | 0x8100-0x81FF                | 48 bytes/256 bytes         | 18.8%          | 0xC51E4C95     |
-+-------------------+------------------------------+----------------------------+----------------+----------------+
-```
+`--stats` prints a build summary table (blocks processed, total allocated/reserved bytes, percentage reserved) and a per-block table listing each block's address range in target units, reserved/allocated octets, percentage reserved, and computed checksums.
 
 ## Fingerprints in a build system
 

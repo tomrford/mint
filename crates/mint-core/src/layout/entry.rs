@@ -2,7 +2,7 @@ use super::abi::{EncodedScalar, EndianBytes, ScalarAbi};
 use super::block::BuildConfig;
 use super::conversions::clamp_bitfield_value;
 use super::error::LayoutError;
-use super::scalar_type::{ScalarType, fixed_point_unsupported_error};
+use super::scalar_type::{ScalarType, unsupported_fixed_point_error};
 use super::used_values::{
     ValueCollector, array_2d_to_json, array_to_json, data_value_to_json, i128_to_json,
 };
@@ -464,7 +464,7 @@ impl LeafEntry {
 
     pub fn validate_ref(&self, source: &RefSource) -> Result<(), LayoutError> {
         if self.scalar_type.fixed_point().is_some() {
-            return Err(fixed_point_unsupported_error("Ref", self.scalar_type));
+            return Err(unsupported_fixed_point_error("Ref", self.scalar_type));
         }
         if !matches!(
             self.scalar_type,
@@ -526,7 +526,7 @@ impl LeafEntry {
 
     pub(crate) fn validate_checksum_storage(&self) -> Result<(), LayoutError> {
         if self.scalar_type.fixed_point().is_some() {
-            return Err(fixed_point_unsupported_error("Checksum", self.scalar_type));
+            return Err(unsupported_fixed_point_error("Checksum", self.scalar_type));
         }
         if self.size.is_some() {
             return Err(LayoutError::InvalidLayout(
@@ -565,7 +565,7 @@ impl LeafEntry {
         scalar_abi: ScalarAbi,
     ) -> Result<(), LayoutError> {
         if self.scalar_type.fixed_point().is_some() {
-            return Err(fixed_point_unsupported_error("Bitmap", self.scalar_type));
+            return Err(unsupported_fixed_point_error("Bitmap", self.scalar_type));
         }
         if self.size.is_some() {
             return Err(LayoutError::InvalidLayout(

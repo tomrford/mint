@@ -43,6 +43,21 @@ impl BlockStat {
         let unit_octets = (self.address_unit_bits / 8).max(1) as u64;
         u64::from(self.allocated_size) / unit_octets
     }
+
+    pub fn space_reserved_pct(&self) -> f64 {
+        reserved_pct(
+            u64::from(self.reserved_size),
+            u64::from(self.allocated_size),
+        )
+    }
+}
+
+fn reserved_pct(reserved: u64, allocated: u64) -> f64 {
+    if allocated == 0 {
+        0.0
+    } else {
+        (reserved as f64 / allocated as f64) * 100.0
+    }
 }
 
 #[derive(Debug, Default)]
@@ -76,11 +91,7 @@ impl BuildStats {
     }
 
     pub fn space_reserved_pct(&self) -> f64 {
-        if self.total_allocated == 0 {
-            0.0
-        } else {
-            (self.total_reserved as f64 / self.total_allocated as f64) * 100.0
-        }
+        reserved_pct(self.total_reserved, self.total_allocated)
     }
 }
 

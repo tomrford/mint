@@ -1,7 +1,4 @@
-mod formatters;
-
 use comfy_table::{Attribute, Cell, ContentArrangement, Table};
-use formatters::{format_address_range, format_bytes, format_space_reserved};
 use mint_core::build::BuildStats;
 
 pub fn print_summary(stats: &BuildStats) {
@@ -68,10 +65,7 @@ pub fn print_detailed(stats: &BuildStats) {
                 format_bytes(u64::from(block.reserved_size)),
                 format_bytes(u64::from(block.allocated_size))
             )),
-            Cell::new(format_space_reserved(
-                block.reserved_size,
-                block.allocated_size,
-            )),
+            Cell::new(format!("{:.1}%", block.space_reserved_pct())),
             Cell::new(format_checksum_values(&block.checksum_values)),
         ]);
     }
@@ -89,4 +83,25 @@ fn format_checksum_values(values: &[u32]) -> String {
         .map(|value| format!("0x{value:08X}"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn format_bytes(bytes: u64) -> String {
+    let s = bytes.to_string();
+    let mut result = String::new();
+    for (i, c) in s.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            result.push(',');
+        }
+        result.push(c);
+    }
+    result.chars().rev().collect::<String>() + " bytes"
+}
+
+fn format_address_range(start: u32, allocated_address_units: u64) -> String {
+    if allocated_address_units == 0 {
+        return format!("0x{start:X}");
+    }
+
+    let end = u64::from(start) + allocated_address_units - 1;
+    format!("0x{start:X}-0x{end:X}")
 }

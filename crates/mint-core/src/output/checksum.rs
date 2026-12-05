@@ -47,26 +47,3 @@ pub fn calculate_crc(data: &[u8], crc_settings: &ChecksumConfig) -> u32 {
 
     crc ^ xor_out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_crc32_mpeg2_non_reflected_vector() {
-        let crc_settings = ChecksumConfig {
-            polynomial: 0x04C11DB7,
-            start: 0xFFFF_FFFF,
-            xor_out: 0x0000_0000,
-            ref_in: false,
-            ref_out: false,
-        };
-
-        let test_str = b"123456789";
-        let result = calculate_crc(test_str, &crc_settings);
-        assert_eq!(
-            result, 0x0376E6E7,
-            "CRC32/MPEG-2 test vector failed (expected 0x0376E6E7 for \"123456789\")"
-        );
-    }
-}

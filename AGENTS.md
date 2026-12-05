@@ -1,6 +1,6 @@
 ## Project Overview
 
-mint is an embedded development tool that works with TOML layout files and data sources (Excel or JSON) to build flash blocks (Intel HEX or Motorola S-Record) for microcontrollers, with matching C headers and ABI fingerprints. Signing and post-processing are handled downstream (see the hexy project).
+mint is an embedded development tool that works with TOML layout files and data sources (Excel or JSON) to build flash blocks (Intel HEX or Motorola S-Record) for microcontrollers, with matching C headers and ABI fingerprints. Signing and post-processing are handled downstream.
 
 ## Architecture & Codebase
 

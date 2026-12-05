@@ -4,7 +4,7 @@ use std::str::FromStr;
 use serde::Deserialize;
 
 use super::error::LayoutError;
-use super::scalar_type::ScalarType;
+use super::scalar_type::{IntWidth, ScalarType};
 
 /// Named ABI profile selected by a layout's `[mint].abi` setting.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -80,6 +80,18 @@ pub struct ScalarAbi {
     pub c_type: &'static str,
 }
 
+struct AbiSpec {
+    name: &'static str,
+    family: AbiFamily,
+    description: &'static str,
+    endianness: Endianness,
+    address_unit_bits: usize,
+    output_addressing: &'static str,
+    unsupported_8bit_reason: Option<&'static str>,
+}
+
+const OCTET_OUTPUT_ADDRESSING: &str = "octet addresses (standard Intel HEX and Motorola S-record)";
+
 impl Abi {
     /// Profiles accepted by layout parsing and the CLI.
     pub const ALL: [Self; 6] = [
@@ -91,58 +103,86 @@ impl Abi {
         Self::TiC28xEabi,
     ];
 
-    pub fn name(self) -> &'static str {
+    const fn spec(self) -> &'static AbiSpec {
         match self {
-            Self::GenericLe => "generic-le",
-            Self::GenericBe => "generic-be",
-            Self::ArmAapcs32Le => "arm-aapcs32-le",
-            Self::TricoreEabiLe => "tricore-eabi-le",
-            Self::RiscvIlp32Le => "riscv-ilp32-le",
-            Self::TiC28xEabi => "ti-c28x-eabi",
+            Self::GenericLe => &AbiSpec {
+                name: "generic-le",
+                family: AbiFamily::GenericNatural,
+                description: "Natural-width C layout with little-endian values",
+                endianness: Endianness::Little,
+                address_unit_bits: 8,
+                output_addressing: OCTET_OUTPUT_ADDRESSING,
+                unsupported_8bit_reason: None,
+            },
+            Self::GenericBe => &AbiSpec {
+                name: "generic-be",
+                family: AbiFamily::GenericNatural,
+                description: "Natural-width C layout with big-endian values",
+                endianness: Endianness::Big,
+                address_unit_bits: 8,
+                output_addressing: OCTET_OUTPUT_ADDRESSING,
+                unsupported_8bit_reason: None,
+            },
+            Self::ArmAapcs32Le => &AbiSpec {
+                name: "arm-aapcs32-le",
+                family: AbiFamily::GenericNatural,
+                description: "ARM AAPCS32 layout with little-endian values",
+                endianness: Endianness::Little,
+                address_unit_bits: 8,
+                output_addressing: OCTET_OUTPUT_ADDRESSING,
+                unsupported_8bit_reason: None,
+            },
+            Self::TricoreEabiLe => &AbiSpec {
+                name: "tricore-eabi-le",
+                family: AbiFamily::NaturalAlign4,
+                description: "Infineon TriCore EABI layout with little-endian values and 4-byte 64-bit alignment",
+                endianness: Endianness::Little,
+                address_unit_bits: 8,
+                output_addressing: OCTET_OUTPUT_ADDRESSING,
+                unsupported_8bit_reason: None,
+            },
+            Self::RiscvIlp32Le => &AbiSpec {
+                name: "riscv-ilp32-le",
+                family: AbiFamily::GenericNatural,
+                description: "RISC-V ILP32 layout with little-endian values",
+                endianness: Endianness::Little,
+                address_unit_bits: 8,
+                output_addressing: OCTET_OUTPUT_ADDRESSING,
+                unsupported_8bit_reason: None,
+            },
+            Self::TiC28xEabi => &AbiSpec {
+                name: "ti-c28x-eabi",
+                family: AbiFamily::NaturalAlign4,
+                description: "TI C28x EABI layout with 16-bit address units and no exact-width 8-bit types",
+                endianness: Endianness::Little,
+                address_unit_bits: 16,
+                output_addressing: "octet addresses (2 × target word address; standard Intel HEX and Motorola S-record)",
+                unsupported_8bit_reason: Some(
+                    "TI C28x EABI has 16-bit char and no exact-width 8-bit C type",
+                ),
+            },
         }
+    }
+
+    pub fn name(self) -> &'static str {
+        self.spec().name
     }
 
     pub fn family(self) -> AbiFamily {
-        match self {
-            Self::GenericLe | Self::GenericBe | Self::ArmAapcs32Le | Self::RiscvIlp32Le => {
-                AbiFamily::GenericNatural
-            }
-            Self::TricoreEabiLe | Self::TiC28xEabi => AbiFamily::NaturalAlign4,
-        }
+        self.spec().family
     }
 
     pub fn description(self) -> &'static str {
-        match self {
-            Self::GenericLe => "Natural-width C layout with little-endian values",
-            Self::GenericBe => "Natural-width C layout with big-endian values",
-            Self::ArmAapcs32Le => "ARM AAPCS32 layout with little-endian values",
-            Self::TricoreEabiLe => {
-                "Infineon TriCore EABI layout with little-endian values and 4-byte 64-bit alignment"
-            }
-            Self::RiscvIlp32Le => "RISC-V ILP32 layout with little-endian values",
-            Self::TiC28xEabi => {
-                "TI C28x EABI layout with 16-bit address units and no exact-width 8-bit types"
-            }
-        }
+        self.spec().description
     }
 
     pub fn endianness(self) -> Endianness {
-        match self {
-            Self::GenericLe
-            | Self::ArmAapcs32Le
-            | Self::TricoreEabiLe
-            | Self::RiscvIlp32Le
-            | Self::TiC28xEabi => Endianness::Little,
-            Self::GenericBe => Endianness::Big,
-        }
+        self.spec().endianness
     }
 
     /// Width of one addressable unit; always a positive multiple of 8 bits.
     pub fn address_unit_bits(self) -> usize {
-        match self {
-            Self::TiC28xEabi => 16,
-            _ => 8,
-        }
+        self.spec().address_unit_bits
     }
 
     pub fn address_unit_octets(self) -> usize {
@@ -151,22 +191,20 @@ impl Abi {
 
     /// Address convention used by the supported text output formats.
     pub fn output_addressing(self) -> &'static str {
-        match self {
-            Self::TiC28xEabi => {
-                "octet addresses (2 × target word address; standard Intel HEX and Motorola S-record)"
-            }
-            _ => "octet addresses (standard Intel HEX and Motorola S-record)",
-        }
+        self.spec().output_addressing
     }
 
     pub fn scalar(self, scalar: ScalarType) -> Result<ScalarAbi, LayoutError> {
-        if self == Self::TiC28xEabi && scalar.size_bytes() == 1 {
+        let spec = self.spec();
+        if scalar.size_bytes() == 1
+            && let Some(reason) = spec.unsupported_8bit_reason
+        {
             return Err(LayoutError::InvalidLayout(format!(
-                "ABI '{}' does not support scalar type {scalar}; TI C28x EABI has 16-bit char and no exact-width 8-bit C type",
-                self.name()
+                "ABI '{}' does not support scalar type {scalar}; {reason}",
+                spec.name
             )));
         }
-        Ok(self.family().scalar(scalar))
+        Ok(spec.family.scalar(scalar))
     }
 
     /// Converts an octet offset into this profile's addressable units.
@@ -278,20 +316,19 @@ fn natural_scalar(scalar: ScalarType) -> ScalarAbi {
         ScalarType::I64 => (8, "int64_t"),
         ScalarType::F32 => (4, "float"),
         ScalarType::F64 => (8, "double"),
-        ScalarType::Fixed(fixed) if fixed.signed => match fixed.total_bits() {
-            8 => (1, "int8_t"),
-            16 => (2, "int16_t"),
-            32 => (4, "int32_t"),
-            64 => (8, "int64_t"),
-            _ => unreachable!(),
-        },
-        ScalarType::Fixed(fixed) => match fixed.total_bits() {
-            8 => (1, "uint8_t"),
-            16 => (2, "uint16_t"),
-            32 => (4, "uint32_t"),
-            64 => (8, "uint64_t"),
-            _ => unreachable!(),
-        },
+        ScalarType::Fixed(fixed) => {
+            let c_type = match (fixed.signed, fixed.width) {
+                (true, IntWidth::Bits8) => "int8_t",
+                (true, IntWidth::Bits16) => "int16_t",
+                (true, IntWidth::Bits32) => "int32_t",
+                (true, IntWidth::Bits64) => "int64_t",
+                (false, IntWidth::Bits8) => "uint8_t",
+                (false, IntWidth::Bits16) => "uint16_t",
+                (false, IntWidth::Bits32) => "uint32_t",
+                (false, IntWidth::Bits64) => "uint64_t",
+            };
+            (fixed.width.bytes(), c_type)
+        }
     };
     ScalarAbi {
         storage_size,

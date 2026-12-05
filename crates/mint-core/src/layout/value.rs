@@ -22,6 +22,7 @@ pub enum DataValue {
 }
 
 impl DataValue {
+    #[deprecated(note = "Scheduled for removal in mint-core 3.0")]
     pub fn to_bytes(
         &self,
         scalar_type: ScalarType,
@@ -41,6 +42,7 @@ impl DataValue {
         encode_scalar(self, scalar_type, endianness, strict)
     }
 
+    #[deprecated(note = "Scheduled for removal in mint-core 3.0")]
     pub fn string_to_bytes(
         &self,
         scalar_type: ScalarType,
