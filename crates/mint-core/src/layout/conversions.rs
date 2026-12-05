@@ -1,6 +1,6 @@
 use super::abi::{EncodedScalar, EndianBytes, Endianness};
 use super::error::LayoutError;
-use super::scalar_type::{FixedPointType, ScalarType};
+use super::scalar_type::{FixedPointType, IntWidth, ScalarType, bit_bounds};
 use super::value::DataValue;
 use std::fmt;
 
@@ -92,7 +92,7 @@ impl_float_try_from_data_value!(f32, |val| if val.is_finite() {
 });
 impl_float_try_from_data_value!(f64, |val| *val);
 
-pub trait TryFromStrict<T>: Sized {
+pub(crate) trait TryFromStrict<T>: Sized {
     fn try_from_strict(value: T) -> Result<Self, LayoutError>;
 }
 
@@ -167,7 +167,7 @@ macro_rules! impl_try_from_strict_unsigned {
                     }
                     DataValue::F64(v) => {
                         let raw = strict_f64_to_i128(*v)?;
-                        if raw < 0 || raw > i128::try_from(<$t>::MAX).expect("unsigned max fits i128") {
+                        if raw < 0 || raw > i128::from(<$t>::MAX) {
                             return Err(err!(format!("float value {} out of range for {}", v, stringify!($t))));
                         }
                         Ok(raw as $t)
@@ -212,69 +212,57 @@ macro_rules! impl_try_from_strict_signed {
     )*};
 }
 
-macro_rules! impl_try_from_strict_float_targets {
-    ($t:ty) => {
-        impl TryFromStrict<&DataValue> for $t {
-            fn try_from_strict(value: &DataValue) -> Result<Self, LayoutError> {
-                match value {
-                    DataValue::F64(v) => {
-                        if !v.is_finite() {
-                            return Err(err!("non-finite float not allowed in strict mode"));
-                        }
-                        let out = *v as $t;
-                        if !out.is_finite() {
-                            return Err(err!(format!(
-                                "float value {} out of range for {}",
-                                v,
-                                stringify!($t)
-                            )));
-                        }
-                        if out as f64 != *v {
-                            return Err(err!(format!(
-                                "lossy float conversion to {} not allowed in strict mode",
-                                stringify!($t)
-                            )));
-                        }
-                        Ok(out)
-                    }
-                    DataValue::U64(v) => {
-                        strict_integer_to_float(*v, |v| v as $t as f64, i128::from(*v))
-                            .map(|v| v as $t)
-                    }
-                    DataValue::I64(v) => {
-                        strict_integer_to_float(*v, |v| v as $t as f64, i128::from(*v))
-                            .map(|v| v as $t)
-                    }
-                    DataValue::Bool(b) => {
-                        let out: $t = if *b { 1.0 } else { 0.0 };
-                        Ok(out)
-                    }
-                    DataValue::Str(_) => Err(err!("Cannot convert string to scalar type.")),
-                }
-            }
-        }
-    };
-}
-
 impl_try_from_strict_unsigned!(u8, u16, u32, u64);
 impl_try_from_strict_signed!(i8, i16, i32, i64, i128);
-impl_try_from_strict_float_targets!(f32);
-impl TryFromStrict<&DataValue> for f64 {
+
+impl TryFromStrict<&DataValue> for f32 {
     fn try_from_strict(value: &DataValue) -> Result<Self, LayoutError> {
         match value {
-            DataValue::F64(v) => Ok(*v),
-            DataValue::U64(v) => strict_integer_to_float(*v, |v| v as f64, i128::from(*v)),
-            DataValue::I64(v) => strict_integer_to_float(*v, |v| v as f64, i128::from(*v)),
-            DataValue::Bool(b) => {
-                let out = if *b { 1.0 } else { 0.0 };
+            DataValue::F64(v) => {
+                if !v.is_finite() {
+                    return Err(err!("non-finite float not allowed in strict mode"));
+                }
+                let out = *v as f32;
+                if !out.is_finite() {
+                    return Err(err!(format!("float value {v} out of range for f32")));
+                }
+                if out as f64 != *v {
+                    return Err(err!(
+                        "lossy float conversion to f32 not allowed in strict mode"
+                    ));
+                }
                 Ok(out)
             }
+            DataValue::U64(v) => {
+                strict_integer_to_float(*v, |v| v as f32 as f64, i128::from(*v)).map(|v| v as f32)
+            }
+            DataValue::I64(v) => {
+                strict_integer_to_float(*v, |v| v as f32 as f64, i128::from(*v)).map(|v| v as f32)
+            }
+            DataValue::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
             DataValue::Str(_) => Err(err!("Cannot convert string to scalar type.")),
         }
     }
 }
 
-pub fn clamp_bitfield_value(
+impl TryFromStrict<&DataValue> for f64 {
+    fn try_from_strict(value: &DataValue) -> Result<Self, LayoutError> {
+        match value {
+            DataValue::F64(v) => {
+                if !v.is_finite() {
+                    return Err(err!("non-finite float not allowed in strict mode"));
+                }
+                Ok(*v)
+            }
+            DataValue::U64(v) => strict_integer_to_float(*v, |v| v as f64, i128::from(*v)),
+            DataValue::I64(v) => strict_integer_to_float(*v, |v| v as f64, i128::from(*v)),
+            DataValue::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
+            DataValue::Str(_) => Err(err!("Cannot convert string to scalar type.")),
+        }
+    }
+}
+
+pub(crate) fn clamp_bitfield_value(
     value: &DataValue,
     bits: usize,
     signed: bool,
@@ -287,12 +275,7 @@ pub fn clamp_bitfield_value(
         i128::try_from(value)?
     };
 
-    let (min, max) = if signed {
-        let half = 1i128 << (bits - 1);
-        (-half, half - 1)
-    } else {
-        (0, (1i128 << bits) - 1)
-    };
+    let (min, max) = bit_bounds(bits, signed);
 
     if strict && (raw < min || raw > max) {
         return Err(LayoutError::BitfieldOutOfRange {
@@ -441,11 +424,11 @@ fn encode_integer_bytes(
     fixed: FixedPointType,
     endianness: Endianness,
 ) -> Result<EncodedScalar, LayoutError> {
-    match (fixed.signed, fixed.total_bits()) {
-        (false, 8) => Ok((encoded as u8).to_endian_bytes(endianness)),
-        (false, 16) => Ok((encoded as u16).to_endian_bytes(endianness)),
-        (false, 32) => Ok((encoded as u32).to_endian_bytes(endianness)),
-        (false, 64) => Ok(u64::try_from(encoded)
+    match (fixed.signed, fixed.width) {
+        (false, IntWidth::Bits8) => Ok((encoded as u8).to_endian_bytes(endianness)),
+        (false, IntWidth::Bits16) => Ok((encoded as u16).to_endian_bytes(endianness)),
+        (false, IntWidth::Bits32) => Ok((encoded as u32).to_endian_bytes(endianness)),
+        (false, IntWidth::Bits64) => Ok(u64::try_from(encoded)
             .map_err(|_| {
                 LayoutError::DataValueExportFailed(format!(
                     "fixed-point type '{}' encoded value {} could not be written as u64",
@@ -453,10 +436,10 @@ fn encode_integer_bytes(
                 ))
             })?
             .to_endian_bytes(endianness)),
-        (true, 8) => Ok((encoded as i8).to_endian_bytes(endianness)),
-        (true, 16) => Ok((encoded as i16).to_endian_bytes(endianness)),
-        (true, 32) => Ok((encoded as i32).to_endian_bytes(endianness)),
-        (true, 64) => Ok(i64::try_from(encoded)
+        (true, IntWidth::Bits8) => Ok((encoded as i8).to_endian_bytes(endianness)),
+        (true, IntWidth::Bits16) => Ok((encoded as i16).to_endian_bytes(endianness)),
+        (true, IntWidth::Bits32) => Ok((encoded as i32).to_endian_bytes(endianness)),
+        (true, IntWidth::Bits64) => Ok(i64::try_from(encoded)
             .map_err(|_| {
                 LayoutError::DataValueExportFailed(format!(
                     "fixed-point type '{}' encoded value {} could not be written as i64",
@@ -464,10 +447,6 @@ fn encode_integer_bytes(
                 ))
             })?
             .to_endian_bytes(endianness)),
-        _ => Err(LayoutError::DataValueExportFailed(format!(
-            "unsupported fixed-point width '{}'",
-            fixed
-        ))),
     }
 }
 

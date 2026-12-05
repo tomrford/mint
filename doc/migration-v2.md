@@ -41,16 +41,10 @@ version = { name = "Version", type = "u16" }
 mint build config.toml --xlsx data.xlsx --variants Default
 ```
 
-## Binary and fingerprint compatibility
+## Binary compatibility and new tools
 
-V2 aligns each nested aggregate to its strictest child and adds tail padding to nested and root aggregates. TriCore and C28x also give every aggregate larger than one octet at least 2-octet alignment. These rules can change field offsets, refs, checksum inputs, reserved sizes, and emitted bytes. Select the correct ABI, regenerate all binaries and headers, compile the generated header with the target compiler, and validate the result before flashing.
+V2 aligns each nested aggregate to its strictest child and adds tail padding to nested and root aggregates (TriCore and C28x also raise aggregates larger than one octet to at least 2-octet alignment). These rules can change field offsets, refs, checksum inputs, reserved sizes, and emitted bytes. Select the target ABI, regenerate all binaries and headers, compile the generated header with the target compiler, and validate the result before flashing.
 
-Current v2 uses the `mint block ABI fingerprint v2` hash domain and intentionally invalidates values made by the earlier v2 pre-release fingerprint v1 schema. Regenerate stored values and firmware constants together. A fingerprint field uses `type = "u64"` with `fingerprint = true` for its own block or a block name for another block in the same file; `mint fingerprint` prints values without a data source.
-
-## New layout tools and address fields
-
-`mint header` generates C11 typedefs, dimension and bitmap macros, fingerprint constants, and static assertions for offsets and structure sizes. Named ABI profiles now define byte order, scalar storage, alignment, array stride, and target address units; the output container remains a separate choice.
-
-A scalar `ref` accepts a same-block field path or an unsigned absolute address and stores it in `u16`, `u32`, or `u64` using the selected ABI's address units. A reflist uses an array of path and address targets plus one-dimensional `size` or `SIZE`; lowercase `size` zero-fills unused slots, while uppercase `SIZE` requires an exact count.
+V2 adds `mint header`, `mint fingerprint`, `mint abi`, fixed-point types, and `ref` / `fingerprint` fields; see [`crates/mint-cli/doc/layout.md`](../crates/mint-cli/doc/layout.md) for the reference.
 
 V2 provides no compatibility aliases for removed forms. Invocations without `build`, `--versions`, `[mint].endianness`, YAML layouts, unknown configuration keys, and invalid or ambiguous field-source combinations are rejected instead of being accepted or inferred.

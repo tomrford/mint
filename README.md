@@ -61,18 +61,7 @@ length = 0x100
 schema = { fingerprint = true, type = "u64" }
 device.id = { value = 0x1234, type = "u32" }
 device.name = { name = "DeviceName", type = "u8", size = 16 }
-version = { name = "Version", type = "u16" }
 gain = { value = 1.5, type = "uq8.8" }
-coefficients = { name = "Coefficients", type = "f32", size = 4 }
-matrix = { name = "Matrix", type = "i16", size = [2, 2] }
-
-[data.header]
-start_address = 0x8100
-length = 0x100
-
-[data.data]
-counter = { name = "Counter", type = "u64" }
-message = { value = "Hello", type = "u8", size = 16 }
 ```
 
 See [`doc/examples/block.toml`](https://github.com/tomrford/mint/blob/main/doc/examples/block.toml) and its [generated header](https://github.com/tomrford/mint/blob/main/doc/examples/blocks.h) for a complete example.

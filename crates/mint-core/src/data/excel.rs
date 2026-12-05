@@ -1,5 +1,5 @@
 use calamine::{Data, Range, Reader, Xlsx, open_workbook};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
@@ -16,9 +16,11 @@ pub struct ExcelDataSourceOptions {
 }
 
 impl ExcelDataSourceOptions {
+    pub const DEFAULT_MAIN_SHEET: &str = "Main";
+
     pub fn new(variants: Vec<String>) -> Self {
         Self {
-            main_sheet: "Main".to_owned(),
+            main_sheet: Self::DEFAULT_MAIN_SHEET.to_owned(),
             variants,
         }
     }
@@ -78,13 +80,26 @@ impl ExcelDataSource {
             .position(|cell| Self::cell_eq(cell, "Name"))
             .ok_or_else(|| Self::missing_column("Name", main_sheet_name, headers))?;
 
-        let mut names: Vec<String> = Vec::with_capacity(data_rows);
-        names.extend(rows.iter().skip(1).map(|row| {
-            row.get(name_index)
+        let mut name_rows = HashMap::with_capacity(data_rows);
+        for (row_index, row) in rows.iter().skip(1).enumerate() {
+            let name = row
+                .get(name_index)
                 .map(|c| c.to_string())
-                .unwrap_or_default()
-        }));
-        Self::validate_unique_names(&names)?;
+                .unwrap_or_default();
+            match name_rows.entry(name) {
+                hash_map::Entry::Vacant(entry) => {
+                    entry.insert(row_index);
+                }
+                hash_map::Entry::Occupied(entry) => {
+                    if !entry.key().trim().is_empty() {
+                        return Err(DataError::RetrievalError(format!(
+                            "duplicate name '{}' in data sheet",
+                            entry.key()
+                        )));
+                    }
+                }
+            }
+        }
         let variant_columns = Self::collect_variant_columns(
             main_sheet_name,
             headers,
@@ -100,11 +115,6 @@ impl ExcelDataSource {
         array_sheet_names.sort_unstable();
         array_sheet_names.dedup();
         let workbook = (!array_sheet_names.is_empty()).then_some(workbook);
-
-        let mut name_rows = HashMap::with_capacity(names.len());
-        for (row, name) in names.into_iter().enumerate() {
-            name_rows.entry(name).or_insert(row);
-        }
 
         Ok(Self {
             name_rows,
@@ -133,17 +143,21 @@ impl ExcelDataSource {
         ))
     }
 
+    fn missing_array_sheet(&self, sheet_name: &str) -> DataError {
+        DataError::RetrievalError(format!(
+            "Sheet not found: '{}'. Available sheets: {}",
+            sheet_name,
+            self.array_sheet_names.join(", ")
+        ))
+    }
+
     fn array_sheet(&self, sheet_name: &str) -> Result<Arc<Range<Data>>, DataError> {
         if self
             .array_sheet_names
             .binary_search_by(|name| name.as_str().cmp(sheet_name))
             .is_err()
         {
-            return Err(DataError::RetrievalError(format!(
-                "Sheet not found: '{}'. Available sheets: {}",
-                sheet_name,
-                self.array_sheet_names.join(", ")
-            )));
+            return Err(self.missing_array_sheet(sheet_name));
         }
 
         let mut state = self
@@ -155,11 +169,7 @@ impl ExcelDataSource {
         }
 
         let Some(workbook) = state.workbook.as_mut() else {
-            return Err(DataError::RetrievalError(format!(
-                "Sheet not found: '{}'. Available sheets: {}",
-                sheet_name,
-                self.array_sheet_names.join(", ")
-            )));
+            return Err(self.missing_array_sheet(sheet_name));
         };
         let range = workbook.worksheet_range(sheet_name).map_err(|error| {
             DataError::FileError(format!("failed to read sheet '{sheet_name}': {error}"))
@@ -215,20 +225,13 @@ impl ExcelDataSource {
         column
     }
 
-    fn validate_unique_names(names: &[String]) -> Result<(), DataError> {
-        let mut seen = HashSet::with_capacity(names.len());
-        for name in names {
-            if name.trim().is_empty() {
-                continue;
-            }
-            if !seen.insert(name) {
-                return Err(DataError::RetrievalError(format!(
-                    "duplicate name '{name}' in data sheet"
-                )));
-            }
+    fn decode_scalar_cell(cell: &Data, err_msg: &str) -> Result<DataValue, DataError> {
+        match cell {
+            Data::Int(i) => Ok(DataValue::I64(*i)),
+            Data::Float(f) => Ok(DataValue::F64(*f)),
+            Data::Bool(b) => Ok(DataValue::Bool(*b)),
+            _ => Err(DataError::RetrievalError(err_msg.to_owned())),
         }
-
-        Ok(())
     }
 
     fn collect_variant_columns(
@@ -265,13 +268,8 @@ impl ExcelDataSource {
 
 impl DataSource for ExcelDataSource {
     fn retrieve_single_value(&self, name: &str) -> Result<DataValue, DataError> {
-        DataError::while_retrieving(name, || match self.retrieve_cell(name)? {
-            Data::Int(i) => Ok(DataValue::I64(*i)),
-            Data::Float(f) => Ok(DataValue::F64(*f)),
-            Data::Bool(b) => Ok(DataValue::Bool(*b)),
-            _ => Err(DataError::RetrievalError(
-                "Found non-numeric single value".to_owned(),
-            )),
+        DataError::while_retrieving(name, || {
+            Self::decode_scalar_cell(self.retrieve_cell(name)?, "Found non-numeric single value")
         })
     }
 
@@ -291,18 +289,10 @@ impl DataSource for ExcelDataSource {
                 for row in sheet.rows().skip(1) {
                     match row.first() {
                         Some(cell) if !Self::cell_is_empty(cell) => {
-                            let v = match cell {
-                                Data::Int(i) => DataValue::I64(*i),
-                                Data::Float(f) => DataValue::F64(*f),
-                                Data::Bool(b) => DataValue::Bool(*b),
-                                Data::String(s) => DataValue::Str(s.to_owned()),
-                                _ => {
-                                    return Err(DataError::RetrievalError(
-                                        "Unsupported data type in 1D array".to_owned(),
-                                    ));
-                                }
-                            };
-                            out.push(v);
+                            out.push(Self::decode_scalar_cell(
+                                cell,
+                                "Unsupported data type in 1D array",
+                            )?);
                         }
                         _ => break,
                     }
@@ -330,17 +320,6 @@ impl DataSource for ExcelDataSource {
             })?;
 
             let sheet = self.array_sheet(sheet_name)?;
-
-            let convert = |cell: &Data| -> Result<DataValue, DataError> {
-                match cell {
-                    Data::Int(i) => Ok(DataValue::I64(*i)),
-                    Data::Float(f) => Ok(DataValue::F64(*f)),
-                    Data::Bool(b) => Ok(DataValue::Bool(*b)),
-                    _ => Err(DataError::RetrievalError(
-                        "Unsupported data type in 2D array".to_owned(),
-                    )),
-                }
-            };
 
             let mut rows = sheet.rows();
             let hdrs = rows.next().ok_or_else(|| {
@@ -376,7 +355,10 @@ impl DataSource for ExcelDataSource {
                             col + 1
                         )));
                     };
-                    vals.push(convert(cell)?);
+                    vals.push(Self::decode_scalar_cell(
+                        cell,
+                        "Unsupported data type in 2D array",
+                    )?);
                 }
                 out.push(vals);
             }

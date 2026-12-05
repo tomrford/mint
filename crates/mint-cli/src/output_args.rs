@@ -1,15 +1,8 @@
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use clap::Args;
 pub use mint_core::output::OutputFormat;
-
-pub fn parse_output_format(value: &str) -> Result<OutputFormat, String> {
-    match value.to_ascii_lowercase().as_str() {
-        "hex" => Ok(OutputFormat::Hex),
-        "mot" => Ok(OutputFormat::Mot),
-        _ => Err("unsupported output format; use hex or mot".to_owned()),
-    }
-}
 
 #[derive(Args, Debug, Clone)]
 pub struct OutputArgs {
@@ -33,7 +26,7 @@ pub struct OutputArgs {
 
     #[arg(
         long,
-        value_parser = parse_output_format,
+        value_parser = OutputFormat::from_str,
         default_value = "hex",
         help = "Output format: hex (Intel HEX) or mot (Motorola S-Record)",
     )]
@@ -59,24 +52,12 @@ pub struct OutputArgs {
 impl OutputArgs {
     pub fn extension_warning(&self) -> Option<String> {
         let extension = self.out.extension()?.to_str()?.to_ascii_lowercase();
-        let conflicts = match self.format {
-            OutputFormat::Hex => {
-                matches!(extension.as_str(), "mot" | "srec" | "s19" | "s28" | "s37")
-            }
-            OutputFormat::Mot => matches!(extension.as_str(), "hex" | "ihex" | "ihx"),
-            _ => false,
-        };
-        if !conflicts {
+        if !self.format.extension_conflicts(&extension) {
             return None;
         }
-
-        let format_name = match self.format {
-            OutputFormat::Hex => "Intel HEX",
-            OutputFormat::Mot => "Motorola S-Record",
-            _ => "unknown",
-        };
         Some(format!(
-            "output extension '.{extension}' does not match {format_name} format"
+            "output extension '.{extension}' does not match {} format",
+            self.format.display_name()
         ))
     }
 }

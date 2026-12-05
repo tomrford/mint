@@ -1,6 +1,6 @@
 # Layout files
 
-A layout is a TOML file describing one or more blocks. Each block is a contiguous memory region, normally one C struct stored at a known flash address. The canonical example is [`doc/examples/block.toml`](../../../doc/examples/block.toml); `mint header` generates [`doc/examples/blocks.h`](../../../doc/examples/blocks.h) from it.
+A layout is a TOML file describing one or more blocks. Each block is a contiguous memory region, normally one C struct stored at a known flash address. See `doc/examples/block.toml` and `doc/examples/blocks.h` in the repository for a full example.
 
 ## File structure
 
@@ -41,7 +41,7 @@ The required `abi` selects the layout rules for every block in the file. `mint a
 
 ### Aggregate layout
 
-Every leaf takes its storage size, alignment and array stride from the profile. The generic, ARM and RISC-V profiles align exact-width integers and fixed-point types to their width, `f32` to 4 octets and `f64` to 8. TriCore and C28x align 64-bit scalars to 4 octets while keeping 8-octet storage and stride. C28x has a 16-bit `char` and rejects `u8`, `i8` and 8-bit fixed-point types.
+Every leaf takes its storage size, alignment, array stride, and type availability from the selected profile (inspect exact per-type tables with `mint abi show ABI`).
 
 Dotted paths form nested aggregates. Fields are placed in declaration order, and a branch sits where its first field appears, with its children in their own declaration order. Each branch aligns to the largest alignment of its children (TriCore and C28x raise any aggregate larger than one octet to at least 2 octets) and is tail-padded to a multiple of its alignment before the next sibling. The root `<block>.data` aggregate is tail-padded the same way, so the reserved size equals `sizeof` of the equivalent C struct. Alignment gaps and tail padding use the block's `padding` byte. Packed structs are not supported.
 

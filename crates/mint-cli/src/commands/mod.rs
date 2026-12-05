@@ -1,17 +1,17 @@
 mod writer;
 
 use crate::args::{AbiArgs, AbiCommand, Args, FingerprintArgs, HeaderArgs};
-use mint_core::build::{self, BuildStats};
+use crate::visuals;
+use mint_core::build;
 use mint_core::error::MintError;
 use mint_core::layout::abi::Abi;
 use mint_core::layout::scalar_type::ScalarType;
 use mint_core::output::report::render_used_values_json as render_json;
-use std::iter::once;
 
 pub fn header(args: &HeaderArgs) -> Result<(), MintError> {
     let inputs = args.blocks.iter().map(|block| block.layout.as_path());
-    let outputs = writer::inspect(inputs, once(args.out.as_path()))?;
-    outputs[0].write(&mint_core::header::generate(&args.blocks)?)?;
+    let output = writer::inspect_one(inputs, args.out.as_path())?;
+    output.write(&mint_core::header::generate(&args.blocks)?)?;
     Ok(())
 }
 
@@ -46,18 +46,7 @@ pub fn abi(args: &AbiArgs) {
             println!("aggregate rules: {}", abi.family().aggregate_rules());
             println!();
             println!("type  storage  alignment  stride  C type");
-            for scalar in [
-                ScalarType::U8,
-                ScalarType::I8,
-                ScalarType::U16,
-                ScalarType::I16,
-                ScalarType::U32,
-                ScalarType::I32,
-                ScalarType::U64,
-                ScalarType::I64,
-                ScalarType::F32,
-                ScalarType::F64,
-            ] {
+            for scalar in ScalarType::PRIMITIVES {
                 match abi.scalar(scalar) {
                     Ok(layout) => println!(
                         "{:<4}  {:>7}  {:>9}  {:>6}  {}",
@@ -76,7 +65,13 @@ pub fn abi(args: &AbiArgs) {
     }
 }
 
-pub fn build(args: &Args) -> Result<BuildStats, MintError> {
+pub fn build(args: &Args) -> Result<(), MintError> {
+    if !args.output.quiet
+        && let Some(warning) = args.output.extension_warning()
+    {
+        eprintln!("warning: {warning}");
+    }
+
     let (data_file, load_data) = args.data.input();
     let inputs = args
         .layout
@@ -84,9 +79,10 @@ pub fn build(args: &Args) -> Result<BuildStats, MintError> {
         .iter()
         .map(|block| block.layout.as_path())
         .chain(data_file);
-    let outputs = writer::inspect(
+    let destinations = writer::inspect_build(
         inputs,
-        once(args.output.out.as_path()).chain(args.output.export_json.as_deref()),
+        args.output.out.as_path(),
+        args.output.export_json.as_deref(),
     )?;
     let artifact = build::build_with_data_source(
         &args.layout.blocks,
@@ -96,8 +92,18 @@ pub fn build(args: &Args) -> Result<BuildStats, MintError> {
     )?;
     let contents = artifact.render(args.output.format, args.output.record_width as usize)?;
     let report = artifact.used_values.as_ref().map(render_json).transpose()?;
-    for (destination, contents) in outputs.iter().zip(once(contents).chain(report)) {
-        destination.write(&contents)?;
+    destinations.image.write(&contents)?;
+    if let (Some(destination), Some(report)) = (destinations.report, report) {
+        destination.write(&report)?;
     }
-    Ok(artifact.stats)
+
+    if !args.output.quiet {
+        if args.output.stats {
+            visuals::print_detailed(&artifact.stats);
+        } else {
+            visuals::print_summary(&artifact.stats);
+        }
+    }
+
+    Ok(())
 }

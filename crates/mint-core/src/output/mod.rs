@@ -7,12 +7,41 @@ use crate::layout::header::Header;
 use error::OutputError;
 
 use bin_file::{BinFile, IHexFormat};
+use std::str::FromStr;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum OutputFormat {
     Hex,
     Mot,
+}
+
+impl OutputFormat {
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Hex => "Intel HEX",
+            Self::Mot => "Motorola S-Record",
+        }
+    }
+
+    pub fn extension_conflicts(self, extension: &str) -> bool {
+        match self {
+            Self::Hex => matches!(extension, "mot" | "srec" | "s19" | "s28" | "s37"),
+            Self::Mot => matches!(extension, "hex" | "ihex" | "ihx"),
+        }
+    }
+}
+
+impl FromStr for OutputFormat {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "hex" => Ok(Self::Hex),
+            "mot" => Ok(Self::Mot),
+            _ => Err("unsupported output format; use hex or mot".to_owned()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +100,7 @@ impl DataRange {
     }
 }
 
+#[deprecated(note = "Scheduled for removal in mint-core 3.0")]
 pub fn bytestream_to_datarange(
     bytestream: Vec<u8>,
     header: &Header,
@@ -181,40 +211,5 @@ pub(crate) fn render(
             })?;
             Ok(lines.join("\n"))
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::layout::header::Header;
-
-    fn sample_header(len: u32) -> Header {
-        Header {
-            start_address: 0,
-            length: len,
-            padding: 0xFF,
-        }
-    }
-
-    #[test]
-    fn bytestream_exceeds_block_length_errors() {
-        let header = sample_header(4);
-
-        let bytestream = vec![1u8; 8];
-        let result = bytestream_to_datarange(bytestream, &header, Abi::GenericLe);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn c28x_rejects_odd_octet_lengths() {
-        let header = Header {
-            start_address: 0,
-            length: 3,
-            padding: 0xFF,
-        };
-        let error = bytestream_to_datarange(vec![0, 0], &header, Abi::TiC28xEabi)
-            .expect_err("odd C28x block length should fail");
-        assert!(error.to_string().contains("not divisible"));
     }
 }

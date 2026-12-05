@@ -35,7 +35,35 @@ impl Destination<'_> {
     }
 }
 
-pub fn inspect<'a>(
+pub struct BuildDestinations<'a> {
+    pub image: Destination<'a>,
+    pub report: Option<Destination<'a>>,
+}
+
+pub fn inspect_one<'a>(
+    inputs: impl Iterator<Item = &'a Path>,
+    output: &'a Path,
+) -> Result<Destination<'a>, OutputError> {
+    inspect_all(inputs, std::iter::once(output))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| OutputError::FileError("missing output destination".to_owned()))
+}
+
+pub fn inspect_build<'a>(
+    inputs: impl Iterator<Item = &'a Path>,
+    image: &'a Path,
+    report: Option<&'a Path>,
+) -> Result<BuildDestinations<'a>, OutputError> {
+    let mut checked = inspect_all(inputs, std::iter::once(image).chain(report))?.into_iter();
+    let image = checked
+        .next()
+        .ok_or_else(|| OutputError::FileError("missing build output destination".to_owned()))?;
+    let report = checked.next();
+    Ok(BuildDestinations { image, report })
+}
+
+fn inspect_all<'a>(
     inputs: impl Iterator<Item = &'a Path>,
     outputs: impl Iterator<Item = &'a Path>,
 ) -> Result<Vec<Destination<'a>>, OutputError> {

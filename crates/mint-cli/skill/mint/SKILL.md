@@ -34,7 +34,7 @@ This guide does not repeat the reference. Print a topic before writing or changi
 
 - **Packed structs are unsupported.** mint always applies the ABI's natural alignment and padding. If the firmware uses `__attribute__((packed))`, `#pragma pack` or similar, no layout can match it; raise this with the user before going further.
 - **Declaration order is layout order.** Fields are placed in the order written, and a nested struct sits where its first field appears. Reordering fields changes offsets, checksums and the fingerprint.
-- **Lenient conversion is the default.** Without `--strict`, out-of-range values saturate and floats truncate silently. `--strict` rejects saturation, truncation and inexact floating-point conversions such as `3.3` to `f32`. Fixed-point values still round.
-- **C28x counts addresses in 16-bit words.** `start_address` and literal ref addresses are word addresses while `length` is in octets, 8-bit types are rejected (strings use `u16`), and output files use octet addresses at twice the word address.
+- **Lenient conversion is the default.** Without `--strict`, out-of-range values saturate and floats truncate silently; `--strict` rejects lossy conversions (see `mint skill layout` for the conversion rules).
+- **C28x uses 16-bit addressable units.** `start_address` and literal ref addresses are word addresses while `length` is in octets; check `mint abi show ti-c28x-eabi` and `mint skill layout` before authoring C28x layouts.
 - **Strings are not NUL-terminated by mint.** Unused string and array elements take the block's padding byte, `0xFF` by default; size the field so the firmware's terminator or length convention holds.
 - **Checksums cover only the bytes before them.** Put a checksum field after everything it should protect, normally last.
