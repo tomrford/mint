@@ -11,9 +11,9 @@ mint is a Cargo workspace with two crates:
 
 ### Build Flow
 
-1. **Parse**: Serde parses each TOML layout into layout configuration types.
-2. **Resolve**: `ResolvedLayout` (`layout/resolved.rs`) calculates every field's offset, size and alignment and prepares static field bindings. The build checks allocated ranges before opening input data.
-3. **Emit**: `layout/block.rs` starts each block as a padding-filled buffer. Data values, refs, fingerprints and prefix checksums are written at resolved offsets in field order.
+1. **Parse**: Serde parses each TOML layout into AST types in `layout/block.rs` and `layout/entry.rs`.
+2. **Resolve & Bind**: `ResolvedLayout` (`layout/resolved.rs`) validates leaf shapes, resolves path refs, and calculates every node's offset, size and alignment. `layout/selection.rs` computes required ABI fingerprints (`layout/fingerprint.rs`) and binds static fields, ref addresses, and fingerprints into a typed `PlannedBlock` IR. The build checks allocated ranges before opening input data.
+3. **Emit**: `layout/emit.rs` starts each block as a padding-filled buffer and writes data values, literals, refs, fingerprints and prefix checksums at resolved offsets in field order; `header.rs` walks the same `PlannedBlock` tree to emit C headers.
 4. **Output**: `build.rs` turns emitted blocks into address ranges; `output/` renders the selected format.
 
 ### Documentation

@@ -1,7 +1,9 @@
 use crate::layout;
 use crate::layout::block::Config;
 use crate::layout::error::LayoutError;
-use crate::layout::selection::{BlockSelector, plan_layout, select_block, select_blocks};
+use crate::layout::selection::{
+    BlockSelector, calculate_fingerprints, select_block, select_blocks,
+};
 use std::path::Path;
 
 /// A block's deterministic 64-bit ABI fingerprint.
@@ -28,10 +30,13 @@ pub fn calculate(config: &Config) -> Result<Vec<BlockFingerprint>, LayoutError> 
 /// the ABIs of its fingerprint targets.
 pub fn calculate_block(config: &Config, name: &str) -> Result<BlockFingerprint, LayoutError> {
     let (block_name, block) = select_block(config, name, None)?;
-    let resolved = plan_layout(config, [(block_name, block)], true)?;
+    let fingerprints = calculate_fingerprints(config, [(block_name, block)])?;
+    let Some((block, value)) = fingerprints.into_iter().next() else {
+        return Err(LayoutError::NoBlocksProvided);
+    };
     Ok(BlockFingerprint {
-        block: block_name.to_owned(),
-        value: resolved.fingerprints[block_name],
+        block: block.to_owned(),
+        value,
     })
 }
 
@@ -52,16 +57,15 @@ fn calculate_selected(
     path: Option<&Path>,
 ) -> Result<Vec<BlockFingerprint>, LayoutError> {
     let roots = select_blocks(config, name, path)?;
-    let resolved = plan_layout(
+    let fingerprints = calculate_fingerprints(
         config,
         roots.iter().map(|(name, block)| (name.as_str(), block)),
-        true,
     )?;
-    Ok(roots
-        .keys()
-        .map(|name| BlockFingerprint {
-            block: name.clone(),
-            value: resolved.fingerprints[name.as_str()],
+    Ok(fingerprints
+        .into_iter()
+        .map(|(block, value)| BlockFingerprint {
+            block: block.to_owned(),
+            value,
         })
         .collect())
 }

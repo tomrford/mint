@@ -2,6 +2,7 @@ pub mod abi;
 pub mod block;
 pub(crate) mod checksum;
 mod conversions;
+pub(crate) mod emit;
 pub(crate) mod entry;
 pub mod error;
 pub(crate) mod fingerprint;
