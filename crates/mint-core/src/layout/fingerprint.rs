@@ -2,7 +2,7 @@ use super::abi::Endianness;
 use super::error::LayoutError;
 use super::resolved::{
     LayoutNode, LeafDimensions, ResolvedBranch, ResolvedLayout, ResolvedLeafKind, ResolvedNode,
-    ResolvedPathRef, ResolvedRefTarget, TargetKind,
+    ResolvedPathRef, ResolvedRef, ResolvedRefTarget, TargetKind,
 };
 use super::scalar_type::ScalarType;
 
@@ -60,22 +60,22 @@ fn hash_node(node: &ResolvedNode<'_>, hasher: &mut blake3::Hasher) -> Result<(),
                         hash_usize(field.bits, hasher)?;
                     }
                 }
-                ResolvedLeafKind::Ref {
+                ResolvedLeafKind::Ref(ResolvedRef::Scalar {
                     target: ResolvedRefTarget::Path(target),
                     ..
-                } => {
+                }) => {
                     hasher.update(&[2]);
                     hash_resolved_ref_target(*target, hasher)?;
                 }
-                ResolvedLeafKind::Ref {
+                ResolvedLeafKind::Ref(ResolvedRef::Scalar {
                     target: ResolvedRefTarget::Address(_),
                     ..
-                } => {
+                }) => {
                     hasher.update(&[2, 2]);
                 }
-                ResolvedLeafKind::RefList {
+                ResolvedLeafKind::Ref(ResolvedRef::List {
                     capacity, targets, ..
-                } => {
+                }) => {
                     hasher.update(&[2, 3]);
                     for index in 0..*capacity {
                         match targets.get(index) {

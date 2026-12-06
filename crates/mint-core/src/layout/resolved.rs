@@ -42,6 +42,18 @@ pub(crate) enum ResolvedRefTarget<'a> {
     Address(u64),
 }
 
+pub(crate) enum ResolvedRef<'a> {
+    Scalar {
+        width: RefWidth,
+        target: ResolvedRefTarget<'a>,
+    },
+    List {
+        width: RefWidth,
+        capacity: usize,
+        targets: Vec<ResolvedRefTarget<'a>>,
+    },
+}
+
 pub(crate) struct LayoutBranch<'a, K> {
     pub(crate) coordinates: ResolvedCoordinates,
     pub(crate) children: Vec<(&'a str, LayoutNode<'a, K>)>,
@@ -146,7 +158,7 @@ pub(crate) struct ResolvedLayout<'a> {
     abi: Abi,
 }
 
-pub(crate) enum ResolvedLeafKind<'a> {
+pub(crate) enum ResolvedLeafKind<'a, R = ResolvedRef<'a>> {
     Name(&'a str),
     Value(&'a ValueSource),
     Const(&'a str),
@@ -155,17 +167,34 @@ pub(crate) enum ResolvedLeafKind<'a> {
         signed: bool,
         fields: &'a [BitmapField],
     },
-    Ref {
-        width: RefWidth,
-        target: ResolvedRefTarget<'a>,
-    },
-    RefList {
-        width: RefWidth,
-        capacity: usize,
-        targets: Vec<ResolvedRefTarget<'a>>,
-    },
+    Ref(R),
     Checksum(&'a str),
     Fingerprint(&'a FingerprintTarget),
+}
+
+impl<'a, R> ResolvedLeafKind<'a, R> {
+    fn try_map_ref<U>(
+        self,
+        map: impl FnOnce(R) -> Result<U, LayoutError>,
+    ) -> Result<ResolvedLeafKind<'a, U>, LayoutError> {
+        Ok(match self {
+            Self::Name(name) => ResolvedLeafKind::Name(name),
+            Self::Value(value) => ResolvedLeafKind::Value(value),
+            Self::Const(key) => ResolvedLeafKind::Const(key),
+            Self::Bitmap {
+                width,
+                signed,
+                fields,
+            } => ResolvedLeafKind::Bitmap {
+                width,
+                signed,
+                fields,
+            },
+            Self::Ref(reference) => ResolvedLeafKind::Ref(map(reference)?),
+            Self::Checksum(key) => ResolvedLeafKind::Checksum(key),
+            Self::Fingerprint(target) => ResolvedLeafKind::Fingerprint(target),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -278,7 +307,8 @@ impl<'a> ResolvedLayout<'a> {
             index_branch_targets(&root, &mut Vec::new(), &mut nodes);
         }
         let root = root.try_map_leaves(&mut Vec::new(), &mut |path, kind| {
-            resolve_leaf_refs(kind, abi, &nodes).map_err(|error| in_field_path(path, error))
+            kind.try_map_ref(|reference| resolve_ref(reference, abi, &nodes))
+                .map_err(|error| in_field_path(path, error))
         })?;
 
         Ok(Self { root, abi })
@@ -378,27 +408,7 @@ struct CollectFacts {
     has_path_refs: bool,
 }
 
-enum CollectedLeafKind<'a> {
-    Name(&'a str),
-    Value(&'a ValueSource),
-    Const(&'a str),
-    Bitmap {
-        width: IntWidth,
-        signed: bool,
-        fields: &'a [BitmapField],
-    },
-    Ref {
-        width: RefWidth,
-        target: &'a RefTarget,
-    },
-    RefList {
-        width: RefWidth,
-        capacity: usize,
-        targets: &'a [RefTarget],
-    },
-    Checksum(&'a str),
-    Fingerprint(&'a FingerprintTarget),
-}
+type CollectedLeafKind<'a> = ResolvedLeafKind<'a, ValidatedRef<'a>>;
 
 fn collect_branch<'a>(
     entries: &'a indexmap::IndexMap<String, Entry>,
@@ -475,24 +485,16 @@ fn collect_entry<'a>(
                         fields: fields.as_slice(),
                     }
                 }
-                EntrySource::Ref(source) => match leaf.validate_ref_typed(source)? {
-                    ValidatedRef::Scalar { width, target } => {
-                        has_path_refs = matches!(target, RefTarget::Path(_));
-                        CollectedLeafKind::Ref { width, target }
-                    }
-                    ValidatedRef::List {
-                        width,
-                        capacity,
-                        targets,
-                    } => {
-                        has_path_refs = targets.iter().any(|t| matches!(t, RefTarget::Path(_)));
-                        CollectedLeafKind::RefList {
-                            width,
-                            capacity,
-                            targets,
+                EntrySource::Ref(source) => {
+                    let validated = leaf.validate_ref_typed(source)?;
+                    has_path_refs = match &validated {
+                        ValidatedRef::Scalar { target, .. } => matches!(target, RefTarget::Path(_)),
+                        ValidatedRef::List { targets, .. } => {
+                            targets.iter().any(|t| matches!(t, RefTarget::Path(_)))
                         }
-                    }
-                },
+                    };
+                    CollectedLeafKind::Ref(validated)
+                }
                 EntrySource::Checksum(key) => {
                     leaf.validate_checksum_storage()?;
                     CollectedLeafKind::Checksum(key.as_str())
@@ -571,33 +573,21 @@ fn index_branch_targets<'a, K>(
     }
 }
 
-fn resolve_leaf_refs<'a>(
-    kind: CollectedLeafKind<'a>,
+fn resolve_ref<'a>(
+    reference: ValidatedRef<'a>,
     abi: Abi,
     nodes: &HashMap<String, ResolvedTarget>,
-) -> Result<ResolvedLeafKind<'a>, LayoutError> {
-    Ok(match kind {
-        CollectedLeafKind::Name(name) => ResolvedLeafKind::Name(name),
-        CollectedLeafKind::Value(value) => ResolvedLeafKind::Value(value),
-        CollectedLeafKind::Const(key) => ResolvedLeafKind::Const(key),
-        CollectedLeafKind::Bitmap {
-            width,
-            signed,
-            fields,
-        } => ResolvedLeafKind::Bitmap {
-            width,
-            signed,
-            fields,
-        },
-        CollectedLeafKind::Ref { width, target } => ResolvedLeafKind::Ref {
+) -> Result<ResolvedRef<'a>, LayoutError> {
+    match reference {
+        ValidatedRef::Scalar { width, target } => Ok(ResolvedRef::Scalar {
             width,
             target: resolve_ref_target(target, None, abi, nodes)?,
-        },
-        CollectedLeafKind::RefList {
+        }),
+        ValidatedRef::List {
             width,
             capacity,
             targets,
-        } => ResolvedLeafKind::RefList {
+        } => Ok(ResolvedRef::List {
             width,
             capacity,
             targets: targets
@@ -605,10 +595,8 @@ fn resolve_leaf_refs<'a>(
                 .enumerate()
                 .map(|(index, target)| resolve_ref_target(target, Some(index), abi, nodes))
                 .collect::<Result<Vec<_>, _>>()?,
-        },
-        CollectedLeafKind::Checksum(key) => ResolvedLeafKind::Checksum(key),
-        CollectedLeafKind::Fingerprint(target) => ResolvedLeafKind::Fingerprint(target),
-    })
+        }),
+    }
 }
 
 fn resolve_ref_target<'a>(
@@ -680,18 +668,18 @@ fn stage_leaf<'a>(
             .mint
             .checksum_config(key)
             .map(BoundLeafKind::Checksum),
-        ResolvedLeafKind::Ref { width, target } => {
+        ResolvedLeafKind::Ref(ResolvedRef::Scalar { width, target }) => {
             let address = bind_ref_target(path, *width, *target, start_address, None)?;
             Ok(BoundLeafKind::Ref {
                 width: *width,
                 address,
             })
         }
-        ResolvedLeafKind::RefList {
+        ResolvedLeafKind::Ref(ResolvedRef::List {
             width,
             capacity,
             targets,
-        } => {
+        }) => {
             let addresses = targets
                 .iter()
                 .enumerate()
@@ -711,85 +699,71 @@ fn stage_leaf<'a>(
     }
 }
 
+enum SplitValue<'a> {
+    Scalar(Cow<'a, DataValue>),
+    Str(Cow<'a, str>),
+    Array(Cow<'a, [DataValue]>),
+}
+
+fn split_value(value: Cow<'_, ValueSource>) -> SplitValue<'_> {
+    match value {
+        Cow::Borrowed(ValueSource::Single(DataValue::Str(text))) => {
+            SplitValue::Str(Cow::Borrowed(text.as_str()))
+        }
+        Cow::Owned(ValueSource::Single(DataValue::Str(text))) => SplitValue::Str(Cow::Owned(text)),
+        Cow::Borrowed(ValueSource::Single(scalar)) => SplitValue::Scalar(Cow::Borrowed(scalar)),
+        Cow::Owned(ValueSource::Single(scalar)) => SplitValue::Scalar(Cow::Owned(scalar)),
+        Cow::Borrowed(ValueSource::Array(values)) => {
+            SplitValue::Array(Cow::Borrowed(values.as_slice()))
+        }
+        Cow::Owned(ValueSource::Array(values)) => SplitValue::Array(Cow::Owned(values)),
+    }
+}
+
 fn validate_literal<'a>(
     scalar_type: ScalarType,
     dimensions: LeafDimensions,
     kind: &str,
     value: Cow<'a, ValueSource>,
 ) -> Result<ValidatedLiteral<'a>, LayoutError> {
-    match dimensions {
-        LeafDimensions::TwoD { .. } => Err(LayoutError::InvalidLayout(
+    match (dimensions, split_value(value)) {
+        (LeafDimensions::TwoD { .. }, _) => Err(LayoutError::InvalidLayout(
             "2D arrays within the layout file are not supported.".to_owned(),
         )),
-        LeafDimensions::Scalar => match value {
-            Cow::Borrowed(ValueSource::Single(DataValue::Str(_)))
-            | Cow::Owned(ValueSource::Single(DataValue::Str(_))) => {
-                Err(LayoutError::InvalidLayout(format!(
-                    "String {kind} requires size or SIZE; add a size of at least its byte length."
-                )))
+        (LeafDimensions::Scalar, SplitValue::Str(_)) => Err(LayoutError::InvalidLayout(format!(
+            "String {kind} requires size or SIZE; add a size of at least its byte length."
+        ))),
+        (LeafDimensions::Scalar, SplitValue::Array(_)) => Err(LayoutError::InvalidLayout(format!(
+            "Array {kind} requires size or SIZE; add a size of at least its length."
+        ))),
+        (LeafDimensions::Scalar, SplitValue::Scalar(scalar)) => {
+            Ok(ValidatedLiteral::Scalar(scalar))
+        }
+        (LeafDimensions::OneD { len, strict }, SplitValue::Str(text)) => {
+            let width = StringWidth::from_scalar(scalar_type).ok_or_else(|| {
+                LayoutError::InvalidLayout("Strings should have type u8 or u16.".to_owned())
+            })?;
+            check_1d_length(text.len(), len, strict)?;
+            Ok(ValidatedLiteral::String { text, width })
+        }
+        (LeafDimensions::OneD { .. }, SplitValue::Scalar(_)) => {
+            Err(LayoutError::InvalidLayout(format!(
+                "size/SIZE keys are forbidden with scalar {kind}; remove size/SIZE or use an array or string {kind}."
+            )))
+        }
+        (LeafDimensions::OneD { len, strict }, SplitValue::Array(values)) => {
+            if values
+                .iter()
+                .any(|value| matches!(value, DataValue::Str(_)))
+            {
+                return Err(LayoutError::DataValueExportFailed(
+                    "Cannot convert string to scalar type.".to_owned(),
+                ));
             }
-            Cow::Borrowed(ValueSource::Array(_)) | Cow::Owned(ValueSource::Array(_)) => {
-                Err(LayoutError::InvalidLayout(format!(
-                    "Array {kind} requires size or SIZE; add a size of at least its length."
-                )))
-            }
-            Cow::Borrowed(ValueSource::Single(scalar)) => {
-                Ok(ValidatedLiteral::Scalar(Cow::Borrowed(scalar)))
-            }
-            Cow::Owned(ValueSource::Single(scalar)) => {
-                Ok(ValidatedLiteral::Scalar(Cow::Owned(scalar)))
-            }
-        },
-        LeafDimensions::OneD { len, strict } => match value {
-            Cow::Borrowed(ValueSource::Single(DataValue::Str(text))) => {
-                let width = StringWidth::from_scalar(scalar_type).ok_or_else(|| {
-                    LayoutError::InvalidLayout("Strings should have type u8 or u16.".to_owned())
-                })?;
-                check_1d_length(text.len(), len, strict)?;
-                Ok(ValidatedLiteral::String {
-                    text: Cow::Borrowed(text.as_str()),
-                    width,
-                })
-            }
-            Cow::Owned(ValueSource::Single(DataValue::Str(text))) => {
-                let width = StringWidth::from_scalar(scalar_type).ok_or_else(|| {
-                    LayoutError::InvalidLayout("Strings should have type u8 or u16.".to_owned())
-                })?;
-                check_1d_length(text.len(), len, strict)?;
-                Ok(ValidatedLiteral::String {
-                    text: Cow::Owned(text),
-                    width,
-                })
-            }
-            Cow::Borrowed(ValueSource::Single(_)) | Cow::Owned(ValueSource::Single(_)) => {
-                Err(LayoutError::InvalidLayout(format!(
-                    "size/SIZE keys are forbidden with scalar {kind}; remove size/SIZE or use an array or string {kind}."
-                )))
-            }
-            Cow::Borrowed(ValueSource::Array(values)) => {
-                reject_string_elements(values)?;
-                check_1d_length(values.len(), len, strict)?;
-                Ok(ValidatedLiteral::Array(Cow::Borrowed(values.as_slice())))
-            }
-            Cow::Owned(ValueSource::Array(values)) => {
-                reject_string_elements(&values)?;
-                check_1d_length(values.len(), len, strict)?;
-                Ok(ValidatedLiteral::Array(Cow::Owned(values)))
-            }
-        },
+            check_1d_length(values.len(), len, strict)?;
+            Ok(ValidatedLiteral::Array(values))
+        }
     }
-}
-
-fn reject_string_elements(values: &[DataValue]) -> Result<(), LayoutError> {
-    if values
-        .iter()
-        .any(|value| matches!(value, DataValue::Str(_)))
-    {
-        return Err(LayoutError::DataValueExportFailed(
-            "Cannot convert string to scalar type.".to_owned(),
-        ));
-    }
-    Ok(())
 }
 
 fn bind_ref_target(
