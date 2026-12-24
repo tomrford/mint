@@ -14,7 +14,7 @@ abi = "generic-le"
 start_address = 0x1000
 length = 2
 [device.data]
-id = { name = "DeviceId", type = "u16" }
+id = { name = "DeviceId", type = "u16", default = 7 }
 
 [metadata.header]
 start_address = 0x2000
@@ -42,9 +42,9 @@ schema = { fingerprint = "device", type = "u64" }
         && matches!(
             field.kind,
             FieldKind::Leaf {
-                source: Source::Input("DeviceId"),
+                source: Source::Input { ref name, default: Some(_) },
                 ..
-            }
+            } if name == "DeviceId"
         )));
 
     let options = BuildOptions {
@@ -52,6 +52,7 @@ schema = { fingerprint = "device", type = "u64" }
         capture_values: false,
     };
     let variants = ["User".into(), "Default".into()];
+    assert_eq!(device.build(None, options)?.ranges[0].bytestream, [7, 0]);
     let encode = |json: &str| {
         let source = JsonDataSource::from_str(json, &variants)?;
         device.build(Some(&source), options)

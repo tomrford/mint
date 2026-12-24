@@ -5,15 +5,16 @@ use super::entry::{BitmapField, BitmapFieldSource, LeafDimensions, RefWidth, bit
 use super::error::{LayoutError, in_field_path};
 use super::resolved::{
     BoundLeafKind, LayoutNode, PlannedBlock, PlannedBranch, PlannedLeaf, StringWidth,
-    ValidatedLiteral, check_1d_length,
+    ValidatedLiteral, check_1d_length, check_matrix,
 };
 use super::scalar_type::{IntWidth, ScalarType};
 use super::used_values::{
     ValueCollector, array_2d_to_json, array_to_json, data_value_to_json, i128_to_json,
 };
-use super::value::{DataValue, ValueSource};
+use super::value::{DataValue, InputValue, ValueSource};
 use crate::data::DataSource;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 
 pub(crate) struct BuildOutput {
     pub(crate) bytestream: Vec<u8>,
@@ -91,8 +92,8 @@ impl EmitContext<'_, '_> {
         };
 
         match &leaf.kind {
-            BoundLeafKind::DataSource(name) => {
-                writer.emit_data_source(name, leaf.scalar_type, leaf.dimensions)
+            BoundLeafKind::DataSource { name, default } => {
+                writer.emit_data_source(name, *default, leaf.scalar_type, leaf.dimensions)
             }
             BoundLeafKind::Bitmap {
                 width,
@@ -159,54 +160,75 @@ struct LeafWriter<'a, 'b> {
 }
 
 impl LeafWriter<'_, '_> {
+    fn lookup<'a>(
+        &self,
+        name: &str,
+        dimensions: LeafDimensions,
+        default: Option<&'a InputValue>,
+    ) -> Result<Cow<'a, InputValue>, LayoutError> {
+        let Some(source) = self.data_source else {
+            return default.map(Cow::Borrowed).ok_or_else(|| {
+                LayoutError::MissingDataSheet(format!(
+                    "Field '{name}' requires a value from a data source, but none was provided."
+                ))
+            });
+        };
+        let result = match dimensions {
+            LeafDimensions::Scalar => source.retrieve_single_value(name).map(InputValue::Scalar),
+            LeafDimensions::OneD { .. } => source
+                .retrieve_1d_array_or_string(name)
+                .map(InputValue::OneD),
+            LeafDimensions::TwoD { .. } => source.retrieve_2d_array(name).map(InputValue::TwoD),
+        };
+        match (result, default) {
+            (Ok(value), _) => Ok(Cow::Owned(value)),
+            (Err(error), Some(value)) if error.is_missing() => Ok(Cow::Borrowed(value)),
+            (Err(error), _) => Err(error.into()),
+        }
+    }
+
     fn emit_data_source(
         &mut self,
         name: &str,
+        default: Option<&InputValue>,
         scalar_type: ScalarType,
         dimensions: LeafDimensions,
     ) -> Result<(), LayoutError> {
-        let data_source = self.data_source.ok_or_else(|| {
-            LayoutError::MissingDataSheet(format!(
-                "Field '{name}' requires a value from a data source, but none was provided."
-            ))
-        })?;
-        match dimensions {
-            LeafDimensions::Scalar => {
-                let value = data_source.retrieve_single_value(name)?;
-                self.emit_scalar(scalar_type, &value)
+        let value = self.lookup(name, dimensions, default)?;
+        match (dimensions, &*value) {
+            (LeafDimensions::Scalar, InputValue::Scalar(value)) => {
+                self.emit_scalar(scalar_type, value)
             }
-            LeafDimensions::OneD {
-                len,
-                strict: strict_size,
-            } => {
-                let value = data_source.retrieve_1d_array_or_string(name)?;
-                match &value {
-                    ValueSource::Array(values) => {
-                        check_1d_length(values.len(), len, strict_size)?;
-                        self.emit_1d_array(scalar_type, values)
-                    }
-                    ValueSource::Single(DataValue::Str(text)) => {
-                        check_1d_length(text.len(), len, strict_size)?;
-                        let width = StringWidth::from_scalar(scalar_type).ok_or_else(|| {
-                            LayoutError::DataValueExportFailed(
-                                "Strings should have type u8 or u16.".to_owned(),
-                            )
-                        })?;
-                        self.emit_string(text, width)
-                    }
-                    ValueSource::Single(_) => Err(LayoutError::DataValueExportFailed(
-                        "Array or string expected for a field with size/SIZE.".into(),
-                    )),
+            (
+                LeafDimensions::OneD {
+                    len,
+                    strict: strict_size,
+                },
+                InputValue::OneD(value),
+            ) => match value {
+                ValueSource::Array(values) => {
+                    check_1d_length(values.len(), len, strict_size)?;
+                    self.emit_1d_array(scalar_type, values)
                 }
+                ValueSource::Single(DataValue::Str(text)) => {
+                    check_1d_length(text.len(), len, strict_size)?;
+                    let width = StringWidth::from_scalar(scalar_type).ok_or_else(|| {
+                        LayoutError::DataValueExportFailed(
+                            "Strings should have type u8 or u16.".to_owned(),
+                        )
+                    })?;
+                    self.emit_string(text, width)
+                }
+                ValueSource::Single(_) => Err(LayoutError::DataValueExportFailed(
+                    "Array or string expected for a field with size/SIZE.".into(),
+                )),
+            },
+            (LeafDimensions::TwoD { rows, cols, strict }, InputValue::TwoD(data)) => {
+                self.emit_2d_array(scalar_type, data, rows, cols, strict)
             }
-            LeafDimensions::TwoD {
-                rows,
-                cols,
-                strict: strict_size,
-            } => {
-                let data = data_source.retrieve_2d_array(name)?;
-                self.emit_2d_array(scalar_type, &data, rows, cols, strict_size)
-            }
+            _ => Err(LayoutError::InvalidLayout(format!(
+                "Input '{name}' has the wrong dimensions."
+            ))),
         }
     }
 
@@ -314,24 +336,7 @@ impl LeafWriter<'_, '_> {
         cols: usize,
         strict_size: bool,
     ) -> Result<(), LayoutError> {
-        if data.iter().any(|row| row.len() != cols) {
-            return Err(LayoutError::DataValueExportFailed(
-                "2D array column count mismatch.".to_owned(),
-            ));
-        }
-
-        if data.len() > rows {
-            return Err(LayoutError::DataValueExportFailed(
-                "2D array row count greater than defined size.".to_owned(),
-            ));
-        }
-
-        if strict_size && data.len() < rows {
-            return Err(LayoutError::DataValueExportFailed(
-                "2D array row count smaller than defined size (strict SIZE).".to_owned(),
-            ));
-        }
-
+        check_matrix(data, rows, cols, strict_size)?;
         for (index, value) in data.iter().flatten().enumerate() {
             let encoded = encode_scalar(value, scalar_type, self.endianness, self.strict)?;
             self.slot.write_element(index, encoded);

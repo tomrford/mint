@@ -3,12 +3,12 @@ use super::abi::{Abi, ScalarAbi, checked_octet_range};
 use super::block::{Block, Config, Entry};
 pub(crate) use super::entry::LeafDimensions;
 use super::entry::{
-    BitmapField, EntrySource, FingerprintTarget, RefTarget, RefWidth, ValidatedRef,
+    BitmapField, EntrySource, FingerprintTarget, Input, RefTarget, RefWidth, ValidatedRef,
 };
 use super::error::{LayoutError, in_field_path};
 use super::scalar_type::{IntWidth, ScalarType};
 use super::settings::ChecksumConfig;
-use super::value::{DataValue, ValueSource};
+use super::value::{DataValue, InputValue, ValueSource};
 use indexmap::IndexMap;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -159,7 +159,7 @@ pub(crate) struct ResolvedLayout<'a> {
 }
 
 pub(crate) enum ResolvedLeafKind<'a, R = ResolvedRef<'a>> {
-    Name(&'a str),
+    Input(&'a Input),
     Value(&'a ValueSource),
     Const(&'a str),
     Bitmap {
@@ -178,7 +178,7 @@ impl<'a, R> ResolvedLeafKind<'a, R> {
         map: impl FnOnce(R) -> Result<U, LayoutError>,
     ) -> Result<ResolvedLeafKind<'a, U>, LayoutError> {
         Ok(match self {
-            Self::Name(name) => ResolvedLeafKind::Name(name),
+            Self::Input(input) => ResolvedLeafKind::Input(input),
             Self::Value(value) => ResolvedLeafKind::Value(value),
             Self::Const(key) => ResolvedLeafKind::Const(key),
             Self::Bitmap {
@@ -223,7 +223,10 @@ pub(crate) enum ValidatedLiteral<'a> {
 }
 
 pub(crate) enum BoundLeafKind<'a, F = u64> {
-    DataSource(&'a str),
+    DataSource {
+        name: Cow<'a, str>,
+        default: Option<&'a InputValue>,
+    },
     Bitmap {
         width: IntWidth,
         signed: bool,
@@ -382,6 +385,33 @@ impl<'a> ResolvedLayout<'a> {
     }
 }
 
+pub(crate) fn check_matrix(
+    data: &[Vec<DataValue>],
+    rows: usize,
+    cols: usize,
+    strict_size: bool,
+) -> Result<(), LayoutError> {
+    if data.iter().any(|row| row.len() != cols) {
+        return Err(LayoutError::DataValueExportFailed(
+            "2D array column count mismatch.".to_owned(),
+        ));
+    }
+
+    if data.len() > rows {
+        return Err(LayoutError::DataValueExportFailed(
+            "2D array row count greater than defined size.".to_owned(),
+        ));
+    }
+
+    if strict_size && data.len() < rows {
+        return Err(LayoutError::DataValueExportFailed(
+            "2D array row count smaller than defined size (strict SIZE).".to_owned(),
+        ));
+    }
+
+    Ok(())
+}
+
 pub(crate) fn check_1d_length(length: usize, size: usize, strict: bool) -> Result<(), LayoutError> {
     if length > size {
         return Err(LayoutError::DataValueExportFailed(
@@ -474,7 +504,7 @@ fn collect_entry<'a>(
             let size = leaf_size(scalar_abi, dimensions)?;
             let mut has_path_refs = false;
             let kind = match &leaf.source {
-                EntrySource::Name(name) => CollectedLeafKind::Name(name.as_str()),
+                EntrySource::Input(input) => CollectedLeafKind::Input(input),
                 EntrySource::Value(value) => CollectedLeafKind::Value(value),
                 EntrySource::Const(key) => CollectedLeafKind::Const(key.as_str()),
                 EntrySource::Bitmap(fields) => {
@@ -639,7 +669,18 @@ fn stage_leaf<'a>(
     path: &[&str],
 ) -> Result<BoundLeafKind<'a, &'a str>, LayoutError> {
     match &leaf.kind {
-        ResolvedLeafKind::Name(name) => Ok(BoundLeafKind::DataSource(name)),
+        ResolvedLeafKind::Input(input) => {
+            let default = input.default.as_ref();
+            if let Some(value) = default {
+                validate_default(value, leaf.scalar_type, leaf.dimensions)?;
+            }
+            let name = input
+                .name
+                .as_deref()
+                .map(Cow::Borrowed)
+                .unwrap_or_else(|| Cow::Owned(path.join(".")));
+            Ok(BoundLeafKind::DataSource { name, default })
+        }
         ResolvedLeafKind::Bitmap {
             width,
             signed,
@@ -717,6 +758,38 @@ fn split_value(value: Cow<'_, ValueSource>) -> SplitValue<'_> {
             SplitValue::Array(Cow::Borrowed(values.as_slice()))
         }
         Cow::Owned(ValueSource::Array(values)) => SplitValue::Array(Cow::Owned(values)),
+    }
+}
+
+fn validate_default(
+    value: &InputValue,
+    scalar_type: ScalarType,
+    dimensions: LeafDimensions,
+) -> Result<(), LayoutError> {
+    match (dimensions, value) {
+        (LeafDimensions::Scalar, InputValue::Scalar(DataValue::Str(_))) => Err(
+            LayoutError::InvalidLayout("String default requires size or SIZE.".into()),
+        ),
+        (LeafDimensions::Scalar, InputValue::Scalar(_)) => Ok(()),
+        (LeafDimensions::OneD { .. }, InputValue::OneD(value)) => {
+            validate_literal(scalar_type, dimensions, "default", Cow::Borrowed(value)).map(drop)
+        }
+        (LeafDimensions::TwoD { rows, cols, strict }, InputValue::TwoD(data)) => {
+            check_matrix(data, rows, cols, strict)?;
+            if data
+                .iter()
+                .flatten()
+                .any(|v| matches!(v, DataValue::Str(_)))
+            {
+                return Err(LayoutError::InvalidLayout(
+                    "Matrix default requires numeric or boolean elements.".into(),
+                ));
+            }
+            Ok(())
+        }
+        _ => Err(LayoutError::InvalidLayout(
+            "Default has the wrong dimensions.".into(),
+        )),
     }
 }
 
@@ -806,7 +879,7 @@ fn bind_leaf_fingerprint<'a>(
     fingerprints: &IndexMap<&'a str, u64>,
 ) -> Result<BoundLeafKind<'a, u64>, LayoutError> {
     Ok(match kind {
-        BoundLeafKind::DataSource(name) => BoundLeafKind::DataSource(name),
+        BoundLeafKind::DataSource { name, default } => BoundLeafKind::DataSource { name, default },
         BoundLeafKind::Bitmap {
             width,
             signed,

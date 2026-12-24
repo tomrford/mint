@@ -88,7 +88,7 @@ fn hash_node(node: &ResolvedNode<'_>, hasher: &mut blake3::Hasher) -> Result<(),
                         }
                     }
                 }
-                ResolvedLeafKind::Name(_)
+                ResolvedLeafKind::Input(_)
                 | ResolvedLeafKind::Value(_)
                 | ResolvedLeafKind::Const(_)
                 | ResolvedLeafKind::Checksum(_)

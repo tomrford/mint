@@ -134,7 +134,17 @@ impl<'de> Deserialize<'de> for Entry {
     where
         D: Deserializer<'de>,
     {
-        let table = toml::Table::deserialize(deserializer)?;
+        let value = toml::Value::deserialize(deserializer)?;
+        if let toml::Value::String(scalar) = value {
+            return scalar
+                .parse()
+                .map(LeafEntry::input)
+                .map(Entry::Leaf)
+                .map_err(D::Error::custom);
+        }
+        let toml::Value::Table(table) = value else {
+            return Err(D::Error::custom("expected a scalar type or field table"));
+        };
         if matches!(table.get("type"), Some(toml::Value::String(_))) {
             return toml::Value::Table(table)
                 .try_into()

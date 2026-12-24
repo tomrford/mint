@@ -10,6 +10,7 @@ pub use excel::{ExcelDataSource, ExcelDataSourceOptions};
 pub use json::JsonDataSource;
 
 /// Values retrieved by layout field name.
+/// Return [`DataError::MissingValue`] for absent inputs to allow layout defaults.
 pub trait DataSource: Sync {
     /// Retrieves a single numeric or boolean value.
     fn retrieve_single_value(&self, name: &str) -> Result<DataValue, DataError>;

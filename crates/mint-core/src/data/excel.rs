@@ -129,7 +129,7 @@ impl ExcelDataSource {
 
     fn retrieve_cell(&self, name: &str) -> Result<&Data, DataError> {
         let index = *self.name_rows.get(name).ok_or_else(|| {
-            DataError::RetrievalError(format!("name '{name}' not found in data sheet"))
+            DataError::MissingValue(format!("name '{name}' not found in data sheet"))
         })?;
 
         for column in &self.variant_columns {
@@ -138,7 +138,7 @@ impl ExcelDataSource {
             }
         }
 
-        Err(DataError::RetrievalError(
+        Err(DataError::MissingValue(
             "data not found in any variant column".to_owned(),
         ))
     }

@@ -84,6 +84,61 @@ samples = { name = "Samples", type = "u8", size = 3 }
 }
 
 #[test]
+fn fixed_values_aliases_and_dotted_inputs_take_precedence_over_defaults() {
+    let path = layout(
+        r#"
+device.version = "u8"
+level = { type = "u8" }
+gain = { type = "u8", name = "Gain", default = 42 }
+other = { type = "u8", name = "Gain", default = 17 }
+magic = { type = "u8", name = "Gain", value = 9, default = 3 }
+label = { type = "u8", size = 2, default = "hi" }
+samples = { type = "u8", size = 2, default = [5] }
+matrix = { type = "u8", size = [2,2], default = [[6,7]] }
+"#,
+    );
+    let data = r#"{"Edit":{"device.version":1,"version":8,"level":2,"gain":4,"Gain":null,"label":"","samples":[]},"Base":{"Gain":0}}"#;
+    let build = |names: &[&str]| {
+        let source = JsonDataSource::from_str(data, &variants(names)).unwrap();
+        common::build_block(&path, "block", true, Some(&source)).unwrap()
+    };
+    assert_eq!(
+        build(&["Edit", "Base"]),
+        [1, 2, 0, 0, 9, 255, 255, 255, 255, 6, 7, 255, 255]
+    );
+    assert_eq!(
+        build(&["Edit"]),
+        [1, 2, 42, 17, 9, 255, 255, 255, 255, 6, 7, 255, 255]
+    );
+}
+
+#[test]
+fn defaults_build_without_data_but_do_not_hide_bad_edits() {
+    let path = layout(
+        r#"
+gain = { type = "u8", default = 8 }
+samples = { type = "u8", SIZE = 2, default = [4,5] }
+"#,
+    );
+    let (bytes, report) = common::build_block_with_values(&path, "block").unwrap();
+    assert_eq!(bytes, [8, 4, 5]);
+    assert_eq!(report, serde_json::json!({"gain":8,"samples":[4,5]}));
+    for edit in [
+        r#"{"gain":"oops"}"#,
+        r#"{"gain":256}"#,
+        r#"{"samples":[1]}"#,
+    ] {
+        let source =
+            JsonDataSource::from_str(&format!(r#"{{"Edit":{edit}}}"#), &variants(&["Edit"]))
+                .unwrap();
+        assert!(
+            common::build_block(&path, "block", true, Some(&source)).is_err(),
+            "{edit}"
+        );
+    }
+}
+
+#[test]
 fn json_rejects_unknown_variants_and_missing_keys() {
     let data = r#"{"Default": {"TemperatureMax": 50}}"#;
 

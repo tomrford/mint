@@ -115,6 +115,14 @@ padded = { value = [1, 2], type = "u8", size = 4 }
 
     let mut cases: Vec<(String, Vec<&str>)> = vec![
         (
+            literal_layout(r#"v = { type = "u8", SIZE = 2, default = [1] }"#),
+            vec!["smaller than defined size"],
+        ),
+        (
+            literal_layout(r#"m = { type = "u8", size = [2,2], default = [[1]] }"#),
+            vec!["column count mismatch"],
+        ),
+        (
             r#"
 [mint]
 abi = "generic-le"

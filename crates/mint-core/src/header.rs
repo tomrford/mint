@@ -416,7 +416,7 @@ impl BlockEmitter<'_, '_> {
                     true,
                 )?;
             }
-            BoundLeafKind::DataSource(_)
+            BoundLeafKind::DataSource { .. }
             | BoundLeafKind::Literal(_)
             | BoundLeafKind::Ref { .. }
             | BoundLeafKind::RefList { .. }
@@ -455,7 +455,7 @@ impl BlockEmitter<'_, '_> {
             BoundLeafKind::Fingerprint(_) => {
                 let _ = writeln!(self.header.typedefs, "; /* fingerprint */");
             }
-            BoundLeafKind::DataSource(_)
+            BoundLeafKind::DataSource { .. }
             | BoundLeafKind::Literal(_)
             | BoundLeafKind::Checksum(_) => {
                 if let Some(fixed) = leaf.scalar_type.fixed_point() {

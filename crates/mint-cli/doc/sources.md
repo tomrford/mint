@@ -1,10 +1,12 @@
 # Data sources
 
-`name` fields and bitmap sub-fields with a `name` read their values from one data source, given with `--xlsx` or `--json` together with `--variants`. A layout without `name` lookups builds without a source.
+Input fields and named bitmap regions read from one data source, given with `--xlsx` or `--json` together with `--variants`. The [field declaration](layout.md#fields) determines the lookup key. You can omit the source if every input has a default and there are no named bitmap regions.
 
 ## Variants
 
-`--variants Debug/Default` looks each name up in `Debug` first and falls back to `Default`. Every listed variant must exist in the source. In Excel, empty and whitespace-only cells fall through; in JSON, missing keys and `null` values fall through. A name with no value in any listed variant is an error. Names match exactly and are case-sensitive.
+`--variants Debug/Default` looks each name up in `Debug` first and falls back to `Default`. Every listed variant must exist in the source. In Excel, empty and whitespace-only cells fall through. In JSON, missing keys and `null` fall through. Zero, `false`, empty JSON strings and empty arrays are supplied values.
+
+When all variants miss, mint uses the field's `default` if present and reports an error otherwise. A wrong type, invalid length, broken sheet reference or conversion error never triggers fallback.
 
 ## Excel
 

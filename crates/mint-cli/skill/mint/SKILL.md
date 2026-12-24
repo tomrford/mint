@@ -25,7 +25,7 @@ This guide does not repeat the reference. Print a topic before writing or changi
    - CRC parameters (polynomial, initial value, final XOR, input and output reflection) if blocks carry checksums;
    - the C struct for each block, including any packing attributes;
    - which values are fixed and which vary per build variant, the data source format and the variant names.
-2. **Write the layout** from the struct definitions: one block per struct, fields in the struct's declaration order. Keep layout-only values as `value` or `const` and variant data as `name` lookups.
+2. **Write the layout** from the struct definitions, one block per struct, with fields in declaration order. Use `value` or `const` for fixed data. For inputs, check the field paths against the source keys and specify `name` where they differ. Use `default` only when a missing input is acceptable.
 3. **Generate the header** with `mint header layout.toml -o layout.h` and compile it with the target compiler and flags. If a static assertion fails, use `mint layout show layout.toml` to trace field offsets and padding. Prefer replacing the hand-written struct with the generated one so the layout stays the single source.
 4. **Build** with `mint build layout.toml --xlsx data.xlsx --variants Default --stats`, adding `--strict` to reject clamping, truncation and inexact floating-point conversions. Check the reported address ranges, space used and checksums against expectations.
 5. **Wire it into the firmware build**: regenerate the header and output when the layout or data changes, and pass the block fingerprint into firmware if it should check stored data at runtime (`mint skill cli` has a CMake example).

@@ -177,7 +177,7 @@ fn leaf_rejects_malformed_and_unsupported_fixed_point_types() {
 }
 
 #[test]
-fn leaf_rejects_unknown_missing_and_multiple_keys() {
+fn leaf_rejects_unknown_keys_and_conflicting_sources() {
     let unknown = layout_error(
         "unknown-leaf-key",
         "block",
@@ -188,20 +188,14 @@ fn leaf_rejects_unknown_missing_and_multiple_keys() {
         "{unknown}"
     );
 
-    let missing = layout_error("missing-leaf-source", "block", r#"field = { type = "u8" }"#);
-    assert!(
-        missing.contains("exactly one source key") && missing.contains("found none"),
-        "{missing}"
-    );
-
     let multiple = layout_error(
         "multiple-leaf-sources",
         "block",
-        r#"field = { name = "Field", value = 1, type = "u8" }"#,
+        r#"field = { ref = 0, value = 1, type = "u16" }"#,
     );
     assert!(
         multiple.contains("exactly one source key")
-            && multiple.contains("name")
+            && multiple.contains("ref")
             && multiple.contains("value"),
         "{multiple}"
     );
