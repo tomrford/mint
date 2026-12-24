@@ -1,0 +1,159 @@
+//! Inspect resolved storage and parameter uses without loading any data.
+use crate::layout::abi::{Abi, ScalarAbi};
+use crate::layout::block::Config;
+pub use crate::layout::entry::LeafDimensions as Dimensions;
+use crate::layout::entry::bitmap_regions;
+use crate::layout::error::LayoutError;
+use crate::layout::resolved::{BoundLeafKind, LayoutNode, PlannedBlock, PlannedBranch};
+use crate::layout::scalar_type::ScalarType;
+use crate::layout::selection::{plan_layout, select_blocks};
+
+#[derive(Debug)]
+pub struct BlockLayout<'a> {
+    pub name: &'a str,
+    pub abi: Abi,
+    /// Start address in target address units.
+    pub start_address: u32,
+    /// Allocated length in octets.
+    pub length: u32,
+    /// Root first, followed by each aggregate and its children in declaration order.
+    pub fields: Vec<Field<'a>>,
+}
+
+/// All storage measurements are in octets, including on word-addressed targets.
+#[derive(Debug)]
+pub struct Field<'a> {
+    /// Dotted path relative to the block. Empty for the root.
+    pub path: String,
+    /// Offset from the beginning of the block.
+    pub offset: usize,
+    pub size: usize,
+    pub alignment: usize,
+    pub kind: FieldKind<'a>,
+}
+
+#[derive(Debug)]
+pub enum FieldKind<'a> {
+    Aggregate {
+        tail_padding: usize,
+    },
+    Leaf {
+        scalar_type: ScalarType,
+        scalar_abi: ScalarAbi,
+        dimensions: Dimensions,
+        source: Source<'a>,
+    },
+}
+
+/// Input names may occur at more than one field or bit position.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Source<'a> {
+    Input(&'a str),
+    Bitmap(Vec<BitField<'a>>),
+    Literal,
+    Reference,
+    Checksum,
+    Fingerprint,
+}
+
+#[derive(Debug)]
+pub struct BitField<'a> {
+    /// Offset in bits from the least significant bit of the storage integer.
+    pub offset: usize,
+    pub bits: usize,
+    /// None for a fixed region.
+    pub input: Option<&'a str>,
+}
+
+/// Inspect one block, or all blocks in declaration order. Performs the same
+/// layout resolution and binding as header generation without requiring a data source.
+pub fn layout<'a>(
+    config: &'a Config,
+    block: Option<&str>,
+) -> Result<Vec<BlockLayout<'a>>, LayoutError> {
+    let roots = select_blocks(config, block, None)?;
+    if roots.is_empty() {
+        return Err(LayoutError::NoBlocksProvided);
+    }
+    let planned = plan_layout(
+        config,
+        roots.iter().map(|(name, block)| (name.as_str(), block)),
+    )?;
+    Ok(planned
+        .blocks
+        .iter()
+        .map(|(name, plan)| describe(name, plan))
+        .collect())
+}
+
+pub(crate) fn describe<'a>(name: &'a str, plan: &PlannedBlock<'a>) -> BlockLayout<'a> {
+    let mut fields = Vec::new();
+    collect(&plan.root, &mut String::new(), &mut fields);
+    BlockLayout {
+        name,
+        abi: plan.abi,
+        start_address: plan.block.header.start_address,
+        length: plan.block.header.length,
+        fields,
+    }
+}
+
+fn collect<'a>(branch: &PlannedBranch<'a>, path: &mut String, fields: &mut Vec<Field<'a>>) {
+    let c = branch.coordinates;
+    let end = branch.children.last().map_or(c.offset, |(_, child)| {
+        let last = child.coordinates();
+        last.offset + last.size
+    });
+    fields.push(Field {
+        path: path.clone(),
+        offset: c.offset,
+        size: c.size,
+        alignment: c.alignment,
+        kind: FieldKind::Aggregate {
+            tail_padding: c.offset + c.size - end,
+        },
+    });
+    let parent = path.len();
+    for (name, node) in &branch.children {
+        if parent != 0 {
+            path.push('.');
+        }
+        path.push_str(name);
+        match node {
+            LayoutNode::Branch(child) => collect(child, path, fields),
+            LayoutNode::Leaf(leaf) => fields.push(Field {
+                path: path.clone(),
+                offset: leaf.coordinates.offset,
+                size: leaf.coordinates.size,
+                alignment: leaf.coordinates.alignment,
+                kind: FieldKind::Leaf {
+                    scalar_type: leaf.scalar_type,
+                    scalar_abi: leaf.scalar_abi,
+                    dimensions: leaf.dimensions,
+                    source: source(&leaf.kind),
+                },
+            }),
+        }
+        path.truncate(parent);
+    }
+}
+
+fn source<'a>(kind: &BoundLeafKind<'a>) -> Source<'a> {
+    match kind {
+        BoundLeafKind::DataSource(name) => Source::Input(name),
+        BoundLeafKind::Bitmap { fields, .. } => Source::Bitmap(
+            bitmap_regions(fields)
+                .map(|(offset, field)| BitField {
+                    offset,
+                    bits: field.bits,
+                    input: field.data_name(),
+                })
+                .collect(),
+        ),
+        BoundLeafKind::Literal(_) => Source::Literal,
+        BoundLeafKind::Ref { .. } | BoundLeafKind::RefList { .. } => Source::Reference,
+        BoundLeafKind::Checksum(_) => Source::Checksum,
+        BoundLeafKind::Fingerprint(_) => Source::Fingerprint,
+    }
+}

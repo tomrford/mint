@@ -1,5 +1,77 @@
-use comfy_table::{Attribute, Cell, ContentArrangement, Table};
+use comfy_table::{Attribute, Cell, CellAlignment, ContentArrangement, Table, presets::NOTHING};
 use mint_core::build::BuildStats;
+use mint_core::inspect::{BlockLayout, Dimensions, FieldKind};
+use mint_core::layout::error::LayoutError;
+
+pub fn print_layout(block: &BlockLayout<'_>) -> Result<(), LayoutError> {
+    let word_addressed = block.abi.address_unit_octets() > 1;
+    let mut headings = vec![
+        "Path", "Type", "Offset", "Size", "Align", "Storage", "Stride", "Tail",
+    ];
+    if word_addressed {
+        headings.insert(3, "Words");
+    }
+    let mut table = Table::new();
+    table.load_preset(NOTHING).set_header(headings);
+    for column in table.column_iter_mut().skip(2) {
+        column.set_cell_alignment(CellAlignment::Right);
+    }
+    for field in &block.fields {
+        let path = if field.path.is_empty() {
+            "<root>"
+        } else {
+            &field.path
+        };
+        let (kind, storage, stride, tail) = match &field.kind {
+            FieldKind::Aggregate { tail_padding } => {
+                ("struct".to_owned(), None, None, Some(*tail_padding))
+            }
+            FieldKind::Leaf {
+                scalar_type,
+                scalar_abi,
+                dimensions,
+                ..
+            } => {
+                let stride = Some(scalar_abi.array_stride);
+                let (kind, stride) = match dimensions {
+                    Dimensions::Scalar => (scalar_type.to_string(), None),
+                    Dimensions::OneD { len, .. } => (format!("{scalar_type}[{len}]"), stride),
+                    Dimensions::TwoD { rows, cols, .. } => {
+                        (format!("{scalar_type}[{rows}][{cols}]"), stride)
+                    }
+                };
+                (kind, Some(scalar_abi.storage_size), stride, None)
+            }
+        };
+        let optional = |v: Option<usize>| v.map_or_else(|| Cell::new("-"), Cell::new);
+        let mut row = vec![
+            Cell::new(path),
+            Cell::new(kind),
+            Cell::new(field.offset),
+            Cell::new(field.size),
+            Cell::new(field.alignment),
+            optional(storage),
+            optional(stride),
+            optional(tail),
+        ];
+        if word_addressed {
+            row.insert(
+                3,
+                Cell::new(block.abi.offset_to_address_units(field.offset)?),
+            );
+        }
+        table.add_row(row);
+    }
+    println!(
+        "{} ({})  start 0x{:X}  length {} octets",
+        block.name,
+        block.abi.name(),
+        block.start_address,
+        block.length
+    );
+    println!("{table}\n");
+    Ok(())
+}
 
 pub fn print_summary(stats: &BuildStats) {
     let block_label = if stats.blocks_processed == 1 {

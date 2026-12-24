@@ -4,12 +4,18 @@
 
 ## Selecting blocks
 
-`build`, `header` and `fingerprint` take layout selectors. `layout.toml` selects every block in declaration order and `layout.toml#config` selects one. `build` and `header` accept several selectors, which may mix both forms and several files; a block selected twice is processed once, and paths that name the same file count as one layout.
+`build`, `header`, `fingerprint` and `layout show` take layout selectors. `layout.toml` selects every block in declaration order and `layout.toml#config` selects one. `build` and `header` accept several selectors, which may mix both forms and several files; a block selected twice is processed once, and paths that name the same file count as one layout.
 
 ```bash
 mint build layout.toml#config layout.toml#data --xlsx data.xlsx --variants Default -o firmware.hex
 mint header layout.toml -o layout.h
 ```
+
+## Inspecting a layout
+
+`mint layout show layout.toml config` shows the resolved structure of `config` without loading any values from a data source. Compare `Offset` with the firmware's field offsets from the start of the block. The table uses octets except for `Words`, which gives the same offset in 16-bit words on C28x.
+
+`Size` includes all elements and padding. `Storage` is the size of one scalar and `Stride` is the distance between array elements. `Tail` counts padding after a struct's last member. The `<root>` row covers the entire struct, which can be smaller than the allocated block length.
 
 ## Build output
 

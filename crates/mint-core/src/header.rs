@@ -1,11 +1,12 @@
 use crate::error::MintError;
 use crate::layout::abi::Abi;
+use crate::layout::entry::bitmap_regions;
 use crate::layout::error::LayoutError;
 use crate::layout::resolved::{
     BoundLeafKind, LayoutNode, LeafDimensions, PlannedBranch, PlannedLeaf,
 };
 use crate::layout::selection::{
-    BlockSelector, LayoutSelection, NamedLayout, SelectedBlock, SelectionError,
+    BlockSelector, FileSelection, NamedLayout, PreparedSelection, SelectedBlock, SelectionError,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -13,7 +14,7 @@ use std::path::Path;
 
 /// Generate a complete C11 header for the selected layout blocks.
 pub fn generate(blocks: &[BlockSelector]) -> Result<String, MintError> {
-    generate_selected(LayoutSelection::files(blocks)?)
+    generate_selected(FileSelection::load(blocks)?.prepare())
 }
 
 /// Generate a C11 header from parsed layouts. Selectors refer to layout names
@@ -22,13 +23,13 @@ pub fn generate_from_layouts(
     layouts: &[NamedLayout],
     blocks: &[BlockSelector],
 ) -> Result<String, MintError> {
-    generate_selected(LayoutSelection::named(layouts, blocks)?)
+    generate_selected(PreparedSelection::named(layouts, blocks))
 }
 
 fn generate_selected(
-    selection: LayoutSelection<'_, impl AsRef<[NamedLayout]>>,
+    selection: Result<PreparedSelection<'_>, SelectionError>,
 ) -> Result<String, MintError> {
-    let prepared = selection.prepare().map_err(|error| match error {
+    let prepared = selection.map_err(|error| match error {
         SelectionError::Layout(error) => error.into(),
         SelectionError::InBlock {
             block,
@@ -40,6 +41,10 @@ fn generate_selected(
             source: Box::new((*source).into()),
         },
     })?;
+    generate_prepared(&prepared)
+}
+
+pub(crate) fn generate_prepared(prepared: &PreparedSelection<'_>) -> Result<String, MintError> {
     let mut emitter = HeaderEmitter::new();
     let mut abi_layout: Option<(&Path, Abi)> = None;
     let mut includes: Option<(&Path, &[String])> = None;
@@ -380,8 +385,7 @@ impl BlockEmitter<'_, '_> {
         match &leaf.kind {
             BoundLeafKind::Bitmap { width, fields, .. } => {
                 let storage_bits = usize::from(width.bits());
-                let mut shift = 0usize;
-                for field in *fields {
+                for (shift, field) in bitmap_regions(fields) {
                     if let Some(data_name) = field.data_name() {
                         let region = to_upper_snake(data_name, "bitmap data-source name")?;
                         let origin = format!(
@@ -402,7 +406,6 @@ impl BlockEmitter<'_, '_> {
                             false,
                         )?;
                     }
-                    shift += field.bits;
                 }
             }
             BoundLeafKind::Fingerprint(value) => {

@@ -58,13 +58,13 @@ pub struct NamedLayout {
     pub config: Config,
 }
 
-pub(crate) struct LayoutSelection<'a, L> {
-    layouts: L,
+pub(crate) struct FileSelection<'a> {
+    layouts: Vec<NamedLayout>,
     selectors: Vec<(usize, Option<&'a str>)>,
 }
 
-impl<'a> LayoutSelection<'a, Vec<NamedLayout>> {
-    pub(crate) fn files(selectors: &'a [BlockSelector]) -> Result<Self, LayoutError> {
+impl<'a> FileSelection<'a> {
+    pub(crate) fn load(selectors: &'a [BlockSelector]) -> Result<Self, LayoutError> {
         let mut paths = HashMap::new();
         let mut files = IndexMap::new();
         let selectors = selectors
@@ -100,20 +100,30 @@ impl<'a> LayoutSelection<'a, Vec<NamedLayout>> {
             .collect::<Result<_, _>>()?;
         Ok(Self { layouts, selectors })
     }
+
+    pub(crate) fn prepare(&self) -> Result<PreparedSelection<'_>, SelectionError> {
+        PreparedSelection::new(&self.layouts, &self.selectors)
+    }
 }
 
-impl<'a> LayoutSelection<'a, &'a [NamedLayout]> {
+pub(crate) struct PreparedSelection<'a> {
+    groups: Vec<(&'a Path, PlannedLayout<'a>)>,
+    order: Vec<(usize, usize)>,
+}
+
+impl<'a> PreparedSelection<'a> {
     pub(crate) fn named(
         layouts: &'a [NamedLayout],
-        selectors: &'a [BlockSelector],
-    ) -> Result<Self, LayoutError> {
+        selectors: &[BlockSelector],
+    ) -> Result<Self, SelectionError> {
         let mut indexed = HashMap::new();
         for (index, layout) in layouts.iter().enumerate() {
             if indexed.insert(&layout.name, index).is_some() {
                 return Err(LayoutError::FileError(format!(
                     "duplicate layout name '{}'",
                     layout.name.display()
-                )));
+                ))
+                .into());
             }
         }
         let selectors = selectors
@@ -133,17 +143,17 @@ impl<'a> LayoutSelection<'a, &'a [NamedLayout]> {
                 })?;
                 Ok((index, selector.block.as_deref()))
             })
-            .collect::<Result<_, LayoutError>>()?;
-        Ok(Self { layouts, selectors })
+            .collect::<Result<Vec<_>, LayoutError>>()?;
+        Self::new(layouts, &selectors)
     }
-}
 
-impl<L: AsRef<[NamedLayout]>> LayoutSelection<'_, L> {
-    pub(crate) fn prepare(&self) -> Result<PreparedSelection<'_>, SelectionError> {
-        let layouts = self.layouts.as_ref();
+    fn new(
+        layouts: &'a [NamedLayout],
+        selectors: &[(usize, Option<&str>)],
+    ) -> Result<Self, SelectionError> {
         let mut roots = vec![IndexMap::new(); layouts.len()];
         let mut order = Vec::new();
-        for &(index, name) in &self.selectors {
+        for &(index, name) in selectors {
             let layout = &layouts[index];
             for (name, block) in select_blocks(&layout.config, name, Some(&layout.name))? {
                 let (block_index, previous) = roots[index].insert_full(name.as_str(), block);
@@ -172,13 +182,8 @@ impl<L: AsRef<[NamedLayout]>> LayoutSelection<'_, L> {
                     })
             })
             .collect::<Result<_, _>>()?;
-        Ok(PreparedSelection { groups, order })
+        Ok(Self { groups, order })
     }
-}
-
-pub(crate) struct PreparedSelection<'a> {
-    groups: Vec<(&'a Path, PlannedLayout<'a>)>,
-    order: Vec<(usize, usize)>,
 }
 
 pub(crate) struct SelectedBlock<'a> {
@@ -190,18 +195,24 @@ pub(crate) struct SelectedBlock<'a> {
 
 impl PreparedSelection<'_> {
     pub(crate) fn blocks(&self) -> impl ExactSizeIterator<Item = SelectedBlock<'_>> {
-        self.order.iter().map(|&(index, block_index)| {
-            let (path, layout) = &self.groups[index];
-            let Some((&name, plan)) = layout.blocks.get_index(block_index) else {
-                unreachable!("preparation preserves the selected indices");
-            };
-            SelectedBlock {
-                name,
-                path,
-                plan,
-                layout,
-            }
-        })
+        self.order.iter().map(|&key| self.selected(key))
+    }
+
+    pub(crate) fn par_blocks(&self) -> impl IndexedParallelIterator<Item = SelectedBlock<'_>> {
+        self.order.par_iter().map(|&key| self.selected(key))
+    }
+
+    fn selected(&self, (index, block_index): (usize, usize)) -> SelectedBlock<'_> {
+        let (path, layout) = &self.groups[index];
+        let Some((&name, plan)) = layout.blocks.get_index(block_index) else {
+            unreachable!("preparation preserves the selected indices");
+        };
+        SelectedBlock {
+            name,
+            path,
+            plan,
+            layout,
+        }
     }
 }
 
@@ -244,7 +255,7 @@ fn block_not_found(config: &Config, name: &str, path: Option<&Path>) -> LayoutEr
 
 pub(crate) struct PlannedLayout<'a> {
     pub(crate) config: &'a Config,
-    blocks: IndexMap<&'a str, PlannedBlock<'a>>,
+    pub(crate) blocks: IndexMap<&'a str, PlannedBlock<'a>>,
 }
 
 struct StagedLayout<'a> {

@@ -14,5 +14,6 @@ pub mod data;
 pub mod error;
 pub mod fingerprint;
 pub mod header;
+pub mod inspect;
 pub mod layout;
 pub mod output;

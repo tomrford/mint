@@ -1,10 +1,11 @@
 mod writer;
 
-use crate::args::{AbiArgs, AbiCommand, Args, FingerprintArgs, HeaderArgs};
+use crate::args::{AbiArgs, AbiCommand, Args, FingerprintArgs, HeaderArgs, LayoutCommand};
 use crate::visuals;
 use mint_core::build;
 use mint_core::error::MintError;
 use mint_core::layout::abi::Abi;
+use mint_core::layout::error::LayoutError;
 use mint_core::layout::scalar_type::ScalarType;
 use mint_core::output::report::render_used_values_json as render_json;
 
@@ -25,6 +26,22 @@ pub fn fingerprint(args: &FingerprintArgs) -> Result<(), MintError> {
         for fingerprint in fingerprints {
             println!("{} {}", fingerprint.block, fingerprint.hex());
         }
+    }
+    Ok(())
+}
+
+pub fn layout(command: &LayoutCommand) -> Result<(), MintError> {
+    let LayoutCommand::Show { selector, block } = command;
+    if selector.block.is_some() && block.is_some() {
+        return Err(LayoutError::InvalidBlockArgument(
+            "specify the block only once, as FILE#BLOCK or FILE BLOCK".into(),
+        )
+        .into());
+    }
+    let config = mint_core::layout::load_layout(&selector.layout)?;
+    let selected = selector.block.as_deref().or(block.as_deref());
+    for block in mint_core::inspect::layout(&config, selected)? {
+        visuals::print_layout(&block)?;
     }
     Ok(())
 }

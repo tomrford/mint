@@ -13,7 +13,7 @@ This guide does not repeat the reference. Print a topic before writing or changi
 
 - `mint skill layout`: layout syntax, ABI profiles, field types and sources, refs, checksums, validation, generated headers and fingerprints.
 - `mint skill sources`: Excel and JSON data sources and variant fallback.
-- `mint skill cli`: block selectors, outputs, statistics and build-system integration.
+- `mint skill cli`: block selectors, layout inspection, outputs, statistics and build-system integration.
 - `mint <command> --help` for options, `mint abi list` for ABI names and `mint abi show ABI` for an ABI's scalar sizes, alignments and address units.
 
 ## Workflow
@@ -26,7 +26,7 @@ This guide does not repeat the reference. Print a topic before writing or changi
    - the C struct for each block, including any packing attributes;
    - which values are fixed and which vary per build variant, the data source format and the variant names.
 2. **Write the layout** from the struct definitions: one block per struct, fields in the struct's declaration order. Keep layout-only values as `value` or `const` and variant data as `name` lookups.
-3. **Generate the header** with `mint header layout.toml -o layout.h` and compile it with the target compiler and flags. Its static assertions fail if the compiler lays the struct out differently. Prefer replacing the hand-written struct with the generated one so the layout stays the single source.
+3. **Generate the header** with `mint header layout.toml -o layout.h` and compile it with the target compiler and flags. If a static assertion fails, use `mint layout show layout.toml` to trace field offsets and padding. Prefer replacing the hand-written struct with the generated one so the layout stays the single source.
 4. **Build** with `mint build layout.toml --xlsx data.xlsx --variants Default --stats`, adding `--strict` to reject clamping, truncation and inexact floating-point conversions. Check the reported address ranges, space used and checksums against expectations.
 5. **Wire it into the firmware build**: regenerate the header and output when the layout or data changes, and pass the block fingerprint into firmware if it should check stored data at runtime (`mint skill cli` has a CMake example).
 

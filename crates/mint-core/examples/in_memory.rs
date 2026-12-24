@@ -1,5 +1,6 @@
-use mint_core::build::{BlockSelector, BuildFromLayoutsRequest, NamedLayout, build_from_layouts};
+use mint_core::build::{BlockSelector, BuildOptions, NamedLayout, PreparedBuild};
 use mint_core::data::JsonDataSource;
+use mint_core::inspect::{FieldKind, Source};
 use mint_core::layout::parse_toml_layout;
 use mint_core::output::OutputFormat;
 use mint_core::{fingerprint, header};
@@ -22,7 +23,6 @@ length = 8
 schema = { fingerprint = "device", type = "u64" }
 "#,
     )?;
-    let source = JsonDataSource::from_str(r#"{"Default":{"DeviceId":4660}}"#, &["Default".into()])?;
     let digest = fingerprint::calculate_block(&config, "device")?;
     let layouts = vec![NamedLayout {
         name: "flash.toml".into(),
@@ -35,13 +35,32 @@ schema = { fingerprint = "device", type = "u64" }
         digest.value
     )));
 
-    let artifact = build_from_layouts(BuildFromLayoutsRequest {
-        layouts,
-        blocks: vec![BlockSelector::named("flash.toml", "device")],
-        data_source: Some(&source),
+    let device = PreparedBuild::new(&layouts, &[BlockSelector::named("flash.toml", "device")])?;
+    let (_, block) = device.inspect().next().ok_or("missing device block")?;
+    assert!(device.header()?.contains("uint16_t id;"));
+    assert!(block.fields.iter().any(|field| field.path == "id"
+        && matches!(
+            field.kind,
+            FieldKind::Leaf {
+                source: Source::Input("DeviceId"),
+                ..
+            }
+        )));
+
+    let options = BuildOptions {
         strict: true,
         capture_values: false,
-    })?;
+    };
+    let variants = ["User".into(), "Default".into()];
+    let encode = |json: &str| {
+        let source = JsonDataSource::from_str(json, &variants)?;
+        device.build(Some(&source), options)
+    };
+    let edited = encode(r#"{"User":{"DeviceId":0},"Default":{"DeviceId":4660}}"#)?;
+    assert_eq!(edited.ranges[0].bytestream, [0, 0]);
+    assert!(encode(r#"{"User":{"DeviceId":65536},"Default":{"DeviceId":4660}}"#).is_err());
+
+    let artifact = encode(r#"{"User":{},"Default":{"DeviceId":4660}}"#)?;
     assert_eq!(
         artifact.render(OutputFormat::Hex, 16)?,
         ":021000003412A8\n:00000001FF"
