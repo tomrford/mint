@@ -1,7 +1,7 @@
 use serde_json::{Map, Number, Value};
 
+use super::conversions::AppliedValue;
 use crate::layout::error::LayoutError;
-use crate::layout::value::DataValue;
 
 #[derive(Debug, Default)]
 pub(crate) struct ValueCollector {
@@ -36,48 +36,47 @@ impl ValueCollector {
     }
 }
 
-pub(crate) fn data_value_to_json(value: &DataValue) -> Result<Value, LayoutError> {
-    match value {
-        DataValue::Bool(v) => Ok(Value::Number(Number::from(if *v { 1 } else { 0 }))),
-        DataValue::U64(v) => Ok(Value::Number(Number::from(*v))),
-        DataValue::I64(v) => Ok(Value::Number(Number::from(*v))),
-        DataValue::F64(v) => Number::from_f64(*v).map(Value::Number).ok_or_else(|| {
-            LayoutError::DataValueExportFailed(
-                "Non-finite float cannot be serialized to JSON.".to_owned(),
-            )
-        }),
-        DataValue::Str(v) => Ok(Value::String(v.clone())),
+impl AppliedValue {
+    pub(super) fn into_json(self) -> Result<Value, LayoutError> {
+        match self {
+            Self::Integer(value) => i128_to_json(value),
+            Self::Float(value) => Ok(value.into()),
+            Self::Fixed {
+                raw,
+                fractional_bits,
+            } => fixed_to_json(raw, fractional_bits),
+        }
     }
+}
+
+fn fixed_to_json(raw: i128, fractional_bits: u8) -> Result<Value, LayoutError> {
+    if fractional_bits == 0 {
+        return i128_to_json(raw);
+    }
+    let scale = 1i128 << fractional_bits;
+    if raw as f64 as i128 == raw {
+        return Ok((raw as f64 / scale as f64).into());
+    }
+    if raw % scale == 0 {
+        return i128_to_json(raw / scale);
+    }
+
+    // A saturated 64-bit maximum can round past the field limit in f64.
+    // Long division by 2^F terminates in at most F decimal places.
+    let mut decimal = format!("{}{}.", if raw < 0 { "-" } else { "" }, raw.abs() / scale);
+    let mut remainder = raw.abs() % scale;
+    while remainder != 0 {
+        remainder *= 10;
+        decimal.push(char::from(b'0' + (remainder / scale) as u8));
+        remainder %= scale;
+    }
+    Ok(Value::String(decimal))
 }
 
 pub(crate) fn i128_to_json(value: i128) -> Result<Value, LayoutError> {
-    if value >= 0 {
-        let unsigned = u64::try_from(value).map_err(|_| {
-            LayoutError::DataValueExportFailed("Value out of range for JSON number.".to_owned())
-        })?;
-        Ok(Value::Number(Number::from(unsigned)))
-    } else {
-        let signed = i64::try_from(value).map_err(|_| {
-            LayoutError::DataValueExportFailed("Value out of range for JSON number.".to_owned())
-        })?;
-        Ok(Value::Number(Number::from(signed)))
-    }
-}
-
-pub(crate) fn array_to_json(values: &[DataValue]) -> Result<Value, LayoutError> {
-    let mut out = Vec::with_capacity(values.len());
-    for value in values {
-        out.push(data_value_to_json(value)?);
-    }
-    Ok(Value::Array(out))
-}
-
-pub(crate) fn array_2d_to_json(values: &[Vec<DataValue>]) -> Result<Value, LayoutError> {
-    let mut out = Vec::with_capacity(values.len());
-    for row in values {
-        out.push(array_to_json(row)?);
-    }
-    Ok(Value::Array(out))
+    Number::from_i128(value).map(Value::Number).ok_or_else(|| {
+        LayoutError::DataValueExportFailed("Value out of range for JSON number.".to_owned())
+    })
 }
 
 fn insert_value(

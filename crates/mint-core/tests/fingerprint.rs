@@ -1,4 +1,4 @@
-use mint_core::build::{BlockSelector, BuildFromLayoutsRequest, NamedLayout};
+use mint_core::build::{BlockSelector, BuildFromLayoutsRequest, ConversionMode, NamedLayout};
 use mint_core::fingerprint;
 use mint_core::layout;
 use std::path::PathBuf;
@@ -210,7 +210,7 @@ manifest_schema = { fingerprint = true, type = "u64" }
         }],
         blocks: vec![BlockSelector::all("fingerprints.toml")],
         data_source: None,
-        strict: false,
+        conversion: ConversionMode::Checked,
         capture_values: true,
     })
     .expect("build succeeds");
@@ -297,7 +297,7 @@ pointer = { ref = "missing", type = "u32" }
         }],
         blocks: vec![BlockSelector::named("siblings.toml", "good")],
         data_source: None,
-        strict: false,
+        conversion: ConversionMode::Checked,
         capture_values: false,
     })
     .expect("selected block builds without touching the invalid sibling");
@@ -311,7 +311,7 @@ pointer = { ref = "missing", type = "u32" }
         }],
         blocks: vec![BlockSelector::named("siblings.toml", "dependent")],
         data_source: None,
-        strict: false,
+        conversion: ConversionMode::Checked,
         capture_values: false,
     })
     .expect_err("selected block fails when the invalid sibling is its fingerprint target");

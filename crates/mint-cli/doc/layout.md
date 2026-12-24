@@ -112,19 +112,25 @@ Booleans are stored in integer types as 1 or 0.
 
 ### Value conversion
 
-Values from every source are converted to the field type when the block is built. A fixed-point value is encoded as `round_ties_even(value * 2^F)`. Non-finite float inputs are always rejected.
+Mint converts inputs, defaults and literals when it builds a block. All modes reject non-finite numbers. Fixed-point storage rounds `value * 2^F` to the nearest integer, with ties going to the even integer.
 
-Without `--strict`, conversions are lenient: floats converted to integers truncate toward zero, out-of-range integers and `f32` values saturate to the type's range, out-of-range fixed-point values clamp to the storage range, and bitmap values saturate to their bit width. With `--strict`, integer and bitmap overflow, fractions converted to integers, and inexact integer-to-float and `f64`-to-`f32` conversions are errors. Fixed-point values are rounded first. Strict mode rejects a rounded result outside the storage range.
+- **Checked** is the default in Mint 3. It checks bounds before rounding and requires whole numbers for integers and bitmap fields. Floating-point and fixed-point fields can round, including when the input is a large integer.
+- **`--strict`** also requires exact representation of the parsed number. This includes fixed-point fields.
+- **`--lenient`** restores the Mint 2 default. Out-of-range values saturate and fractions written to integers or bitmap fields truncate toward zero.
 
-| Value and type | Default | `--strict` |
-| --- | --- | --- |
-| `1.5` into `u8` | `1` | error |
-| `300` into `u8` | `255` | error |
-| `-1` into `u8` | `0` | error |
-| `300.5` into `uq8.8` | `0xFFFF` | error |
-| `1.3` into `uq8.8` | `0x014D` | `0x014D` |
-| `3.3` into `f32` | nearest `f32` | error |
-| `1e39` into `f32` | `f32::MAX` | error |
+| Input and field type | Checked | `--strict` | `--lenient` |
+| --- | --- | --- | --- |
+| `1.5` into `u8` | error | error | `1` |
+| `300` into `u8` | error | error | `255` |
+| `10` into 3 unsigned bits | error | error | `7` |
+| `-0.001` into `uq8.8` | error | error | `0` |
+| `1.3` into `uq8.8` | `1.30078125` | error | `1.30078125` |
+| `1.5` into `uq8.8` | `1.5` | `1.5` | `1.5` |
+| `3.3` into `f32` | nearest `f32` | error | nearest `f32` |
+| `16777217` into `f32` | `16777216` | error | `16777216` |
+| `1e39` into `f32` | error | error | `f32::MAX` |
+
+For floating-point inputs, strictness starts with the parsed `f64`. For example, a browser can send `JSON.stringify(Math.fround(3.3))` to supply the exact `f32` value. Mint accepts that number in strict mode. It cannot detect precision lost before conversion, such as an integer rounded by JavaScript.
 
 ### Values, consts and data-source lookups
 
@@ -175,7 +181,7 @@ A ref stores an absolute address in a `u16`, `u32` or `u64` field, and every add
 - A string target is a field path in the same block, rooted at `<block>.data`. It can name a leaf or a branch (the branch's aligned start) and can point forwards or backwards. It is stored as `start_address + offset_octets / address_unit_octets`. Cross-block paths are not supported.
 - An unsigned integer target is stored as written, already in target address units (on C28x a word address). Use `0` for a null address. mint cannot check, rebase or fingerprint what a nonzero literal points at.
 - A scalar ref takes one target and no `size`. A reflist takes an array mixing both kinds and a one-dimensional `size` or `SIZE`. Extra entries are rejected; `size` fills missing entries with zero addresses (not the padding byte) and `SIZE` rejects them.
-- `--strict` does not affect refs. The `--export-json` report lists a scalar ref's address and a reflist's supplied addresses, without zero fill.
+- Conversion modes do not affect refs. The `--export-json` report lists a scalar ref's address and a reflist's supplied addresses, without zero fill.
 
 ```toml
 table.entries = { name = "TableEntries", type = "u16", size = 32 }

@@ -1,3 +1,5 @@
+use mint_core::build::ConversionMode;
+
 #[path = "common/mod.rs"]
 mod common;
 
@@ -21,11 +23,11 @@ padding = 0x00
 fn build_bitmap(
     name: &str,
     data_content: &str,
-    strict: bool,
+    conversion: ConversionMode,
 ) -> Result<Vec<u8>, mint_core::error::MintError> {
     let layout = bitmap_layout(data_content);
     let path = common::write_layout_file(name, &layout);
-    common::build_block(path, "block", strict, None)
+    common::build_block(path, "block", conversion, None)
 }
 
 #[test]
@@ -57,7 +59,7 @@ i8_high_bit = { type = "i8", bitmap = [
 i16_high_bit = { type = "i16", bitmap = [
     { bits = 16, value = -32768 },
 ] }"#,
-        false,
+        ConversionMode::Lenient,
     )
     .expect("bitmap storage should build");
 
@@ -77,11 +79,11 @@ fn bitmap_out_of_range_value_saturates_or_errors_by_strictness() {
     { bits = 5, value = 0 },
 ] }"#;
 
-    let bytes = build_bitmap("bitmap-saturation", data_content, false)
-        .expect("non-strict bitmap value should saturate");
+    let bytes = build_bitmap("bitmap-saturation", data_content, ConversionMode::Lenient)
+        .expect("lenient bitmap value should saturate");
     assert_eq!(bytes[0], 7);
 
-    let error = build_bitmap("bitmap-strict", data_content, true)
+    let error = build_bitmap("bitmap-strict", data_content, ConversionMode::Strict)
         .expect_err("strict bitmap value should be rejected");
     let chain = common::error_chain(&error);
     assert!(
@@ -136,7 +138,7 @@ fn bitmap_validation_rejects_invalid_shapes() {
     ];
 
     for (name, data_content, expected) in cases {
-        let error = build_bitmap(name, data_content, false)
+        let error = build_bitmap(name, data_content, ConversionMode::Lenient)
             .expect_err("invalid bitmap shape should be rejected");
         let chain = common::error_chain(&error);
         assert!(
@@ -189,7 +191,7 @@ fn capture_preserves_each_bitmap_subfield_when_names_collide() {
     let artifact = build(BuildRequest {
         blocks: vec![BlockSelector::all(&path)],
         data_source: Some(&source),
-        strict: true,
+        conversion: ConversionMode::Strict,
         capture_values: true,
     })
     .expect("reusing source names should still produce a report");

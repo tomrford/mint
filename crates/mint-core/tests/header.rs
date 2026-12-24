@@ -1,7 +1,7 @@
 #[path = "common/mod.rs"]
 mod common;
 
-use mint_core::build::BlockSelector;
+use mint_core::build::{BlockSelector, ConversionMode};
 
 fn generate(name: &str, layout: &str, blocks: impl FnOnce(&str) -> Vec<BlockSelector>) -> String {
     let path = common::write_layout_file(name, layout);
@@ -35,7 +35,8 @@ value = {{ value = 42, type = "u32" }}
 fn header_includes_default_replace_and_suppress_without_changing_layout() {
     let default_path = common::write_layout_file("default-includes", &include_layout("block", ""));
     let default_header = mint_core::header::generate(&[BlockSelector::all(&default_path)]).unwrap();
-    let default_bytes = common::build_block(&default_path, "block", false, None).unwrap();
+    let default_bytes =
+        common::build_block(&default_path, "block", ConversionMode::Checked, None).unwrap();
 
     for (settings, expected) in [
         (
@@ -80,7 +81,7 @@ fn header_includes_default_replace_and_suppress_without_changing_layout() {
                 .1
         );
         assert_eq!(
-            common::build_block(&path, "block", false, None).unwrap(),
+            common::build_block(&path, "block", ConversionMode::Checked, None).unwrap(),
             default_bytes
         );
     }

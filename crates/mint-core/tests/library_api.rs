@@ -1,4 +1,6 @@
-use mint_core::build::{self, BlockSelector, BuildFromLayoutsRequest, BuildRequest, NamedLayout};
+use mint_core::build::{
+    self, BlockSelector, BuildFromLayoutsRequest, BuildRequest, ConversionMode, NamedLayout,
+};
 use mint_core::layout;
 use mint_core::output::OutputFormat;
 use std::path::PathBuf;
@@ -19,7 +21,7 @@ fn build_deduplicates_equivalent_layout_paths() {
             simple_block_selector("tests/data/./blocks.toml"),
         ],
         data_source: None,
-        strict: false,
+        conversion: ConversionMode::Checked,
         capture_values: false,
     })
     .expect("equivalent layout paths should be deduplicated");
@@ -37,7 +39,7 @@ fn build_deduplicates_equivalent_layout_paths() {
             simple_block_selector("tests/data/blocks.toml/"),
         ],
         data_source: None,
-        strict: false,
+        conversion: ConversionMode::Checked,
         capture_values: false,
     })
     .expect_err("invalid trailing-slash spelling must not reuse a cached valid selector");
@@ -69,7 +71,7 @@ second = { value = 0x5678, type = "u16" }
         }],
         blocks: vec![BlockSelector::named("c28x.toml", "block")],
         data_source: None,
-        strict: false,
+        conversion: ConversionMode::Checked,
         capture_values: false,
     })
     .expect("C28x block should build");
@@ -114,7 +116,7 @@ label = {{ value = "Aé", type = "u16", size = 3 }}
             }],
             blocks: vec![BlockSelector::named("string.toml", "block")],
             data_source: None,
-            strict: false,
+            conversion: ConversionMode::Checked,
             capture_values: false,
         })
         .expect("u16 string should build");
@@ -147,7 +149,7 @@ value = { value = 1, type = "u16" }
         }],
         blocks: vec![BlockSelector::named("c28x-overflow.toml", "overflow")],
         data_source: None,
-        strict: false,
+        conversion: ConversionMode::Checked,
         capture_values: false,
     })
     .expect_err("scaled C28x range should be rejected");

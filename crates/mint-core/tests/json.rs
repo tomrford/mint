@@ -1,6 +1,7 @@
 #[path = "common/mod.rs"]
 mod common;
 
+use mint_core::build::ConversionMode;
 use mint_core::data::JsonDataSource;
 
 fn variants(names: &[&str]) -> Vec<String> {
@@ -68,7 +69,8 @@ label = { name = "Label", type = "u8", size = 6 }
 samples = { name = "Samples", type = "u8", size = 3 }
 "#,
     );
-    let bytes = common::build_block(&path, "block", true, Some(&source)).expect("block builds");
+    let bytes = common::build_block(&path, "block", ConversionMode::Strict, Some(&source))
+        .expect("block builds");
 
     assert_eq!(
         bytes,
@@ -100,7 +102,7 @@ matrix = { type = "u8", size = [2,2], default = [[6,7]] }
     let data = r#"{"Edit":{"device.version":1,"version":8,"level":2,"gain":4,"Gain":null,"label":"","samples":[]},"Base":{"Gain":0}}"#;
     let build = |names: &[&str]| {
         let source = JsonDataSource::from_str(data, &variants(names)).unwrap();
-        common::build_block(&path, "block", true, Some(&source)).unwrap()
+        common::build_block(&path, "block", ConversionMode::Strict, Some(&source)).unwrap()
     };
     assert_eq!(
         build(&["Edit", "Base"]),
@@ -120,7 +122,8 @@ gain = { type = "u8", default = 8 }
 samples = { type = "u8", SIZE = 2, default = [4,5] }
 "#,
     );
-    let (bytes, report) = common::build_block_with_values(&path, "block").unwrap();
+    let (bytes, report) =
+        common::build_block_with_values(&path, "block", ConversionMode::Checked).unwrap();
     assert_eq!(bytes, [8, 4, 5]);
     assert_eq!(report, serde_json::json!({"gain":8,"samples":[4,5]}));
     for edit in [
@@ -132,7 +135,7 @@ samples = { type = "u8", SIZE = 2, default = [4,5] }
             JsonDataSource::from_str(&format!(r#"{{"Edit":{edit}}}"#), &variants(&["Edit"]))
                 .unwrap();
         assert!(
-            common::build_block(&path, "block", true, Some(&source)).is_err(),
+            common::build_block(&path, "block", ConversionMode::Strict, Some(&source)).is_err(),
             "{edit}"
         );
     }
@@ -154,7 +157,7 @@ fn json_rejects_unknown_variants_and_missing_keys() {
 
     let source = JsonDataSource::from_str(data, &variants(&["Default"])).expect("JSON loads");
     let path = layout(r#"missing = { name = "TemperatureMin", type = "u8" }"#);
-    let error = common::build_block(&path, "block", false, Some(&source))
+    let error = common::build_block(&path, "block", ConversionMode::Checked, Some(&source))
         .expect_err("missing key is rejected");
     let message = common::error_chain(&error);
     assert!(

@@ -1,4 +1,4 @@
-use mint_core::build::{self, BlockSelector, BuildRequest};
+use mint_core::build::{self, BlockSelector, BuildRequest, ConversionMode};
 use mint_core::data::JsonDataSource;
 
 #[path = "common/mod.rs"]
@@ -23,7 +23,10 @@ samples = { value = [0.5, 1.0], type = "uq8.8", size = 2 }
 "#;
 
     let path = common::write_layout_file("fixed-point-literals", layout);
-    let bytes = common::build_block(&path, "block", true, None).expect("build succeeds");
+    common::build_block(&path, "block", ConversionMode::Strict, None)
+        .expect_err("strict rejects rounding");
+    let bytes =
+        common::build_block(&path, "block", ConversionMode::Checked, None).expect("build succeeds");
     assert_eq!(
         bytes,
         vec![0x80, 0x01, 0x02, 0x00, 0x02, 0x00, 0x80, 0x00, 0x00, 0x01]
@@ -47,7 +50,8 @@ unit = { value = 1.0, type = "uq8.8" }
 "#;
 
     let path = common::write_layout_file("fixed-point-big-endian", layout);
-    let bytes = common::build_block(&path, "block", true, None).expect("build succeeds");
+    let bytes =
+        common::build_block(&path, "block", ConversionMode::Strict, None).expect("build succeeds");
     assert_eq!(bytes, vec![0xFE, 0xC0, 0x01, 0x00]);
 }
 
@@ -75,7 +79,8 @@ grid = { name = "Grid", type = "uq8.8", size = [2, 2] }
     )
     .expect("datasource loads");
 
-    let bytes = common::build_block(&path, "block", true, Some(&ds)).expect("build succeeds");
+    let bytes = common::build_block(&path, "block", ConversionMode::Strict, Some(&ds))
+        .expect("build succeeds");
     assert_eq!(
         bytes,
         vec![0x00, 0x40, 0x80, 0x00, 0x00, 0x01, 0x80, 0x01, 0x00, 0x02]
@@ -83,7 +88,7 @@ grid = { name = "Grid", type = "uq8.8", size = [2, 2] }
 }
 
 #[test]
-fn fixed_point_strict_rejects_overflow_and_non_strict_clamps() {
+fn fixed_point_strict_rejects_overflow_and_lenient_clamps() {
     let layout = r#"
 [mint]
 abi = "generic-le"
@@ -98,20 +103,21 @@ gain = { value = 300.5, type = "uq8.8" }
 "#;
 
     let path = common::write_layout_file("fixed-point-overflow", layout);
-    let err = common::build_block(&path, "block", true, None).expect_err("strict should fail");
+    let err = common::build_block(&path, "block", ConversionMode::Strict, None)
+        .expect_err("strict should fail");
     let message = common::error_chain(&err);
     assert!(
         message.contains("fixed-point type 'uq8.8'") && message.contains("300.5"),
         "unexpected error: {message}"
     );
 
-    let bytes =
-        common::build_block(&path, "block", false, None).expect("non-strict overflow should clamp");
+    let bytes = common::build_block(&path, "block", ConversionMode::Lenient, None)
+        .expect("lenient overflow should clamp");
     assert_eq!(bytes, vec![0xFF, 0xFF]);
 }
 
 #[test]
-fn fixed_point_64bit_float_overflow_clamps_in_non_strict_mode() {
+fn fixed_point_64bit_float_overflow_clamps_in_lenient_mode() {
     let layout = r#"
 [mint]
 abi = "generic-le"
@@ -127,14 +133,15 @@ signed_limit = { value = 9223372036854775808.0, type = "q63.0" }
 "#;
 
     let path = common::write_layout_file("fixed-point-64bit-float-overflow", layout);
-    let err = common::build_block(&path, "block", true, None).expect_err("strict should fail");
+    let err = common::build_block(&path, "block", ConversionMode::Strict, None)
+        .expect_err("strict should fail");
     assert!(
         common::error_chain(&err).contains("fixed-point type 'uq64.0'"),
         "unexpected strict error: {err}"
     );
 
-    let bytes =
-        common::build_block(&path, "block", false, None).expect("non-strict overflow should clamp");
+    let bytes = common::build_block(&path, "block", ConversionMode::Lenient, None)
+        .expect("lenient overflow should clamp");
     assert_eq!(
         bytes,
         vec![
@@ -169,7 +176,7 @@ samples = { value = [0.5, 1.0], type = "uq8.8", size = 2 }
     let artifact = build::build(BuildRequest {
         blocks: vec![BlockSelector::all(layout_path)],
         data_source: Some(&ds),
-        strict: true,
+        conversion: ConversionMode::Strict,
         capture_values: true,
     })
     .expect("build should succeed");
@@ -251,7 +258,8 @@ checksum = { checksum = "crc32", type = "uq8.8" }
         ),
     ] {
         let path = common::write_layout_file(stem, layout);
-        let err = common::build_block(&path, "block", true, None).expect_err("build should fail");
+        let err = common::build_block(&path, "block", ConversionMode::Strict, None)
+            .expect_err("build should fail");
         assert!(
             common::error_chain(&err).contains(expected),
             "expected '{expected}', got: {err}"

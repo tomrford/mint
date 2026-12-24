@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use mint_core::build::{self, BlockSelector, BuildRequest};
+use mint_core::build::{self, BlockSelector, BuildRequest, ConversionMode};
 use mint_core::data::DataSource;
 
 static UNIQUE_FILE_ID: AtomicU64 = AtomicU64::new(0);
@@ -36,14 +36,14 @@ pub fn unique_out_path(stem: &str, ext: &str) -> PathBuf {
 pub fn build_block(
     layout_path: impl AsRef<Path>,
     block_name: &str,
-    strict: bool,
+    conversion: ConversionMode,
     data_source: Option<&dyn DataSource>,
 ) -> Result<Vec<u8>, mint_core::error::MintError> {
     let layout_path = layout_path.as_ref();
     let artifact = build::build(BuildRequest {
         blocks: vec![BlockSelector::named(layout_path, block_name)],
         data_source,
-        strict,
+        conversion,
         capture_values: false,
     })?;
     let bytestream = artifact
@@ -58,12 +58,13 @@ pub fn build_block(
 pub fn build_block_with_values(
     layout_path: impl AsRef<Path>,
     block_name: &str,
+    conversion: ConversionMode,
 ) -> Result<(Vec<u8>, serde_json::Value), mint_core::error::MintError> {
     let layout_path = layout_path.as_ref();
     let artifact = build::build(BuildRequest {
         blocks: vec![BlockSelector::named(layout_path, block_name)],
         data_source: None,
-        strict: false,
+        conversion,
         capture_values: true,
     })?;
     let bytestream = artifact
