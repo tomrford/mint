@@ -1,5 +1,6 @@
 use crate::error::MintError;
 use crate::layout::abi::Abi;
+use crate::layout::entry::bitmap_regions;
 use crate::layout::error::LayoutError;
 use crate::layout::resolved::{
     BoundLeafKind, LayoutNode, LeafDimensions, PlannedBranch, PlannedLeaf,
@@ -380,8 +381,7 @@ impl BlockEmitter<'_, '_> {
         match &leaf.kind {
             BoundLeafKind::Bitmap { width, fields, .. } => {
                 let storage_bits = usize::from(width.bits());
-                let mut shift = 0usize;
-                for field in *fields {
+                for (shift, field) in bitmap_regions(fields) {
                     if let Some(data_name) = field.data_name() {
                         let region = to_upper_snake(data_name, "bitmap data-source name")?;
                         let origin = format!(
@@ -402,7 +402,6 @@ impl BlockEmitter<'_, '_> {
                             false,
                         )?;
                     }
-                    shift += field.bits;
                 }
             }
             BoundLeafKind::Fingerprint(value) => {

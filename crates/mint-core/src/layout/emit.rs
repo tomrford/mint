@@ -1,7 +1,7 @@
 use super::abi::{EncodedScalar, EndianBytes, Endianness, ScalarAbi};
 use super::checksum;
 use super::conversions::{clamp_bitfield_value, encode_scalar};
-use super::entry::{BitmapField, BitmapFieldSource, LeafDimensions, RefWidth};
+use super::entry::{BitmapField, BitmapFieldSource, LeafDimensions, RefWidth, bitmap_regions};
 use super::error::{LayoutError, in_field_path};
 use super::resolved::{
     BoundLeafKind, LayoutNode, PlannedBlock, PlannedBranch, PlannedLeaf, StringWidth,
@@ -218,9 +218,7 @@ impl LeafWriter<'_, '_> {
     ) -> Result<(), LayoutError> {
         let mut accumulator: u128 = 0;
         let mut captured = self.value_sink.enabled().then(Map::new);
-        let mut offset: usize = 0;
-
-        for field in fields {
+        for (offset, field) in bitmap_regions(fields) {
             let value = resolve_bitmap_field_value(field, self.data_source)?;
             let clamped = clamp_bitfield_value(&value, field.bits, signed, self.strict)?;
 
@@ -238,8 +236,6 @@ impl LeafWriter<'_, '_> {
                 }
                 captured.insert(key, i128_to_json(clamped)?);
             }
-
-            offset += field.bits;
         }
 
         if let Some(captured) = captured {

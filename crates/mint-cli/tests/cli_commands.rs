@@ -149,6 +149,57 @@ fn abi_show_reports_profile_layout_rules() {
 }
 
 #[test]
+fn layout_show_reports_word_offsets_and_nested_padding_without_data() {
+    let layout = common::write_layout_file(
+        "layout-show",
+        r#"
+[mint]
+abi = "ti-c28x-eabi"
+[settings.header]
+start_address = 0x1000
+length = 64
+[settings.data]
+version = { type = "u16", value = 1 }
+cal.samples = { type = "u64", name = "Samples", size = 2 }
+cal.status = { type = "u16", value = 0 }
+[other.header]
+start_address = 0x2000
+length = 16
+[other.data]
+unselected = { type = "u32", value = 42 }
+"#,
+    );
+    let output = mint_command()
+        .args(["layout", "show", &layout, "settings"])
+        .output()
+        .expect("layout show runs");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout is utf8");
+    assert!(!stdout.contains("unselected"), "{stdout}");
+    let rows: Vec<_> = stdout
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .collect();
+    for expected in [
+        [
+            "Path", "Type", "Offset", "Words", "Size", "Align", "Storage", "Stride", "Tail",
+        ],
+        ["cal", "struct", "4", "2", "20", "4", "-", "-", "2"],
+        ["cal.samples", "u64[2]", "4", "2", "16", "4", "8", "8", "-"],
+        ["cal.status", "u16", "20", "10", "2", "2", "2", "-", "-"],
+    ] {
+        assert!(
+            rows.iter().any(|row| *row == expected),
+            "missing {expected:?} in {stdout}"
+        );
+    }
+}
+
+#[test]
 fn fingerprint_prints_only_hex_for_one_block_and_named_lines_for_a_file() {
     let layout = common::write_layout_file(
         "fingerprint-output",

@@ -150,6 +150,7 @@ fn bitmap_validation_rejects_invalid_shapes() {
 fn capture_preserves_each_bitmap_subfield_when_names_collide() {
     use mint_core::build::{BlockSelector, BuildRequest, build};
     use mint_core::data::JsonDataSource;
+    use mint_core::inspect::{FieldKind, Source};
     use serde_json::json;
 
     let layout = bitmap_layout(
@@ -163,6 +164,23 @@ fn capture_preserves_each_bitmap_subfield_when_names_collide() {
 ] }"#,
     );
     let path = common::write_layout_file("bitmap-report", &layout);
+    let config = mint_core::layout::load_layout(&path).unwrap();
+    let report = mint_core::inspect::layout(&config, Some("block")).unwrap();
+    let flags = report[0].fields.iter().find(|f| f.path == "flags").unwrap();
+    let FieldKind::Leaf {
+        source: Source::Bitmap(bits),
+        ..
+    } = &flags.kind
+    else {
+        panic!("expected bitmap storage");
+    };
+    let uses: Vec<_> = bits
+        .iter()
+        .filter(|b| b.input == Some("mode"))
+        .map(|b| (b.offset, b.bits))
+        .collect();
+    assert_eq!(uses, [(4, 2), (8, 2)]);
+
     let source = JsonDataSource::from_value(
         json!({"Default": {"reserved_0_2": 2, "bits_8_2": 2, "mode": 1}}),
         &["Default".into()],

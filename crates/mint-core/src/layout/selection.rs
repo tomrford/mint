@@ -244,7 +244,7 @@ fn block_not_found(config: &Config, name: &str, path: Option<&Path>) -> LayoutEr
 
 pub(crate) struct PlannedLayout<'a> {
     pub(crate) config: &'a Config,
-    blocks: IndexMap<&'a str, PlannedBlock<'a>>,
+    pub(crate) blocks: IndexMap<&'a str, PlannedBlock<'a>>,
 }
 
 struct StagedLayout<'a> {

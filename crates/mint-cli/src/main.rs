@@ -28,6 +28,7 @@ fn main() -> ExitCode {
         Command::Build(args) => run_command(|| commands::build(&args)),
         Command::Header(args) => run_command(|| commands::header(&args)),
         Command::Fingerprint(args) => run_command(|| commands::fingerprint(&args)),
+        Command::Layout(command) => run_command(|| commands::layout(&command)),
         Command::Abi(args) => {
             commands::abi(&args);
             ExitCode::SUCCESS

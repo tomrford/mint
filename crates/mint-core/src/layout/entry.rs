@@ -310,9 +310,20 @@ impl BitmapField {
     }
 }
 
+pub(crate) fn bitmap_regions(
+    fields: &[BitmapField],
+) -> impl Iterator<Item = (usize, &BitmapField)> {
+    let mut offset = 0;
+    fields.iter().map(move |field| {
+        let start = offset;
+        offset += field.bits;
+        (start, field)
+    })
+}
+
 /// Validated non-zero dimensions for a leaf field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum LeafDimensions {
+pub enum LeafDimensions {
     Scalar,
     OneD {
         len: usize,

@@ -32,10 +32,26 @@ pub enum Command {
     Header(HeaderArgs),
     #[command(about = "Print ABI fingerprints for layout blocks")]
     Fingerprint(FingerprintArgs),
+    #[command(subcommand, about = "Inspect resolved layouts")]
+    Layout(LayoutCommand),
     #[command(about = "List and inspect supported ABIs")]
     Abi(AbiArgs),
     #[command(about = "Print the agent guide, or one reference topic")]
     Skill(SkillArgs),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum LayoutCommand {
+    #[command(about = "Show field offsets, sizes, alignment and padding without input data")]
+    Show {
+        #[arg(value_name = "FILE", value_parser = parse_block_arg, help = "Layout file or FILE#BLOCK selector")]
+        selector: BlockSelector,
+        #[arg(
+            value_name = "BLOCK",
+            help = "Select one block when FILE has no #BLOCK suffix"
+        )]
+        block: Option<String>,
+    },
 }
 
 #[derive(ClapArgs, Debug)]
