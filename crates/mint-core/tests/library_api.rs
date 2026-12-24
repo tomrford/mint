@@ -160,6 +160,51 @@ second = { value = 0x5678, type = "u16" }
 }
 
 #[test]
+fn c28x_hex_preserves_word_pointer_and_crc_over_padded_octets() {
+    let path = common::write_layout_file(
+        "c28x_crc",
+        r#"
+[mint]
+abi = "ti-c28x-eabi"
+[mint.checksum.crc32]
+polynomial = 0x04C11DB7
+start = 0xFFFFFFFF
+xor_out = 0xFFFFFFFF
+ref_in = true
+ref_out = true
+
+[config.header]
+start_address = 0x87FFE
+length = 32
+padding = 0xFF
+[config.data]
+tag = { type = "u16", value = 0x1234 }
+target = { type = "u32", value = 0xABCDEF01 }
+ptr = { type = "u32", ref = "target" }
+crc = { type = "u32", checksum = "crc32" }
+"#,
+    );
+    let artifact = build::build(BuildRequest {
+        blocks: vec![BlockSelector::named(path, "config")],
+        data_source: None,
+        conversion: ConversionMode::Checked,
+        capture_values: false,
+    })
+    .unwrap();
+
+    // The pointer holds word address 0x88000. CRC-32 over octets
+    // 0x10FFFC..=0x110007 (including FF FF) is 0x88478944.
+    assert_eq!(
+        artifact.render(OutputFormat::Hex, 16).unwrap(),
+        ":020000040010EA
+:04FFFC003412FFFFBD
+:020000040011E9
+:0C00000001EFCDAB008008004489478868
+:00000001FF"
+    );
+}
+
+#[test]
 fn u16_strings_encode_utf8_bytes_in_abi_byte_order() {
     for (abi, expected) in [
         ("generic-le", [0x41, 0x00, 0xC3, 0x00, 0xA9, 0x00]),

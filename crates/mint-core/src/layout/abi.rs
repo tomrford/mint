@@ -87,11 +87,8 @@ struct AbiSpec {
     description: &'static str,
     endianness: Endianness,
     address_unit_bits: usize,
-    output_addressing: &'static str,
     unsupported_8bit_reason: Option<&'static str>,
 }
-
-const OCTET_OUTPUT_ADDRESSING: &str = "octet addresses (standard Intel HEX and Motorola S-record)";
 
 impl Abi {
     /// Profiles accepted by layout parsing and the CLI.
@@ -112,7 +109,6 @@ impl Abi {
                 description: "Natural-width C layout with little-endian values",
                 endianness: Endianness::Little,
                 address_unit_bits: 8,
-                output_addressing: OCTET_OUTPUT_ADDRESSING,
                 unsupported_8bit_reason: None,
             },
             Self::GenericBe => &AbiSpec {
@@ -121,7 +117,6 @@ impl Abi {
                 description: "Natural-width C layout with big-endian values",
                 endianness: Endianness::Big,
                 address_unit_bits: 8,
-                output_addressing: OCTET_OUTPUT_ADDRESSING,
                 unsupported_8bit_reason: None,
             },
             Self::ArmAapcs32Le => &AbiSpec {
@@ -130,7 +125,6 @@ impl Abi {
                 description: "ARM AAPCS32 layout with little-endian values",
                 endianness: Endianness::Little,
                 address_unit_bits: 8,
-                output_addressing: OCTET_OUTPUT_ADDRESSING,
                 unsupported_8bit_reason: None,
             },
             Self::TricoreEabiLe => &AbiSpec {
@@ -139,7 +133,6 @@ impl Abi {
                 description: "Infineon TriCore EABI layout with little-endian values and 4-byte 64-bit alignment",
                 endianness: Endianness::Little,
                 address_unit_bits: 8,
-                output_addressing: OCTET_OUTPUT_ADDRESSING,
                 unsupported_8bit_reason: None,
             },
             Self::RiscvIlp32Le => &AbiSpec {
@@ -148,7 +141,6 @@ impl Abi {
                 description: "RISC-V ILP32 layout with little-endian values",
                 endianness: Endianness::Little,
                 address_unit_bits: 8,
-                output_addressing: OCTET_OUTPUT_ADDRESSING,
                 unsupported_8bit_reason: None,
             },
             Self::TiC28xEabi => &AbiSpec {
@@ -157,7 +149,6 @@ impl Abi {
                 description: "TI C28x EABI layout with 16-bit address units and no exact-width 8-bit types",
                 endianness: Endianness::Little,
                 address_unit_bits: 16,
-                output_addressing: "octet addresses (2 × target word address; standard Intel HEX and Motorola S-record)",
                 unsupported_8bit_reason: Some(
                     "TI C28x EABI has 16-bit char and no exact-width 8-bit C type",
                 ),
@@ -192,7 +183,15 @@ impl Abi {
 
     /// Address convention used by the supported text output formats.
     pub fn output_addressing(self) -> &'static str {
-        self.spec().output_addressing
+        match self.address_unit_octets() {
+            1 => "octet addresses (standard Intel HEX and Motorola S-record)",
+            2 => {
+                "octet addresses (2 × target word address; standard Intel HEX and Motorola S-record)"
+            }
+            _ => {
+                "octet addresses (target address × octets per addressable unit; standard Intel HEX and Motorola S-record)"
+            }
+        }
     }
 
     pub fn scalar(self, scalar: ScalarType) -> Result<ScalarAbi, LayoutError> {
@@ -365,7 +364,7 @@ pub(crate) fn checked_octet_start(start_address: u32, unit_octets: usize) -> Res
         })?;
     u32::try_from(start).map_err(|_| {
         format!(
-            "target start address 0x{start_address:08X} with {}-bit addressable units exceeds the 32-bit output address space",
+            "octet-addressed output range starting at target address 0x{start_address:08X} with {}-bit addressable units exceeds the 32-bit address space",
             unit_octets * 8
         )
     })
@@ -376,11 +375,7 @@ pub(crate) fn checked_octet_range(
     length_octets: u64,
     unit_octets: usize,
 ) -> Result<Range<u64>, String> {
-    let output_start = u64::from(start_address)
-        .checked_mul(unit_octets as u64)
-        .ok_or_else(|| {
-            "target start address cannot be represented as an octet address".to_owned()
-        })?;
+    let output_start = u64::from(checked_octet_start(start_address, unit_octets)?);
     let output_end = output_start
         .checked_add(length_octets)
         .ok_or_else(|| "octet-addressed output range overflow".to_owned())?;
@@ -388,12 +383,6 @@ pub(crate) fn checked_octet_range(
         return Err(format!(
             "octet-addressed output range 0x{output_start:08X}-0x{:08X} exceeds the 32-bit address space",
             output_end.saturating_sub(1)
-        ));
-    }
-    if output_start > u64::from(u32::MAX) {
-        return Err(format!(
-            "target start address 0x{start_address:08X} with {}-bit addressable units exceeds the 32-bit output address space",
-            unit_octets * 8
         ));
     }
     Ok(output_start..output_end)

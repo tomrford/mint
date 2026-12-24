@@ -3,10 +3,9 @@ pub mod error;
 pub mod report;
 
 use crate::layout::abi::{
-    Abi, AddressUnitError, address_unit_octets, check_unit_multiple, checked_octet_range,
+    AddressUnitError, address_unit_octets, check_unit_multiple, checked_octet_range,
     checked_octet_start, uniform_address_unit_octets,
 };
-use crate::layout::header::Header;
 use error::OutputError;
 
 use std::ops::Range;
@@ -53,24 +52,12 @@ pub struct DataRange {
     pub start_address: u32,
     /// Width of one target addressable unit.
     pub address_unit_bits: usize,
+    /// Emitted octets including padding. The full allocation is in
+    /// [`crate::build::LayoutStats`].
     pub bytestream: Vec<u8>,
-    /// Emitted payload size in octets.
-    pub reserved_size: u32,
-    /// Allocated block size in octets.
-    pub allocated_size: u32,
 }
 
 impl DataRange {
-    pub(crate) fn from_block(bytestream: Vec<u8>, header: &Header, abi: Abi) -> Self {
-        Self {
-            start_address: header.start_address,
-            address_unit_bits: abi.address_unit_bits(),
-            reserved_size: bytestream.len() as u32,
-            bytestream,
-            allocated_size: header.length,
-        }
-    }
-
     /// Start address used in standard octet-addressed output formats.
     pub fn output_start_address(&self) -> Result<u32, OutputError> {
         let unit_octets =

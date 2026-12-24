@@ -173,6 +173,7 @@ pub struct BuildFromLayoutsRequest<'a> {
 
 #[derive(Debug)]
 pub struct BuildArtifact {
+    /// Emitted payloads in the same order as [`BuildStats::block_stats`].
     pub ranges: Vec<DataRange>,
     pub stats: BuildStats,
     /// Values applied after numeric conversion, by layout, block and field path.
@@ -338,9 +339,11 @@ fn build_single_bytestream(
         let build_output =
             emit::emit_block(job.plan, data_source, options.conversion, &mut collector)?;
 
-        // Preparation validates the allocation and emission writes the planned size.
-        let data_range =
-            DataRange::from_block(build_output.bytestream, &block.header, job.plan.abi);
+        let data_range = DataRange {
+            start_address: block.header.start_address,
+            address_unit_bits: job.plan.abi.address_unit_bits(),
+            bytestream: build_output.bytestream,
+        };
 
         let stat = BlockStat {
             layout: job.path.to_path_buf(),

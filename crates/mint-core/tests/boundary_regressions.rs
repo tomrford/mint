@@ -15,9 +15,7 @@ fn output_rejects_invalid_target_address_units() {
     let range = |address_unit_bits, bytestream: Vec<u8>| DataRange {
         start_address: 0x100,
         address_unit_bits,
-        reserved_size: bytestream.len() as u32,
         bytestream,
-        allocated_size: 4,
     };
     for (ranges, expected) in [
         (
