@@ -179,7 +179,7 @@ last = { value = 0x55, type = "u8" }
     })
     .expect("build succeeds");
 
-    assert_eq!(artifact.ranges[0].reserved_size, 8);
+    assert_eq!(artifact.stats.block_stats[0].layout_stats.reserved_size, 8);
     assert_eq!(
         artifact.ranges[0].bytestream,
         vec![0x11, 0x22, 0x33, 0x44, 0x55, 0xEE, 0xEE, 0xEE]
