@@ -1,6 +1,6 @@
 use super::abi::{EncodedScalar, EndianBytes, Endianness, ScalarAbi};
 use super::checksum;
-use super::conversions::clamp_bitfield_value;
+use super::conversions::{clamp_bitfield_value, encode_scalar};
 use super::entry::{BitmapField, BitmapFieldSource, LeafDimensions, RefWidth};
 use super::error::{LayoutError, in_field_path};
 use super::resolved::{
@@ -269,8 +269,8 @@ impl LeafWriter<'_, '_> {
         scalar_type: ScalarType,
         value: &DataValue,
     ) -> Result<(), LayoutError> {
-        self.slot
-            .write_scalar(value.encode(scalar_type, self.endianness, self.strict)?);
+        let encoded = encode_scalar(value, scalar_type, self.endianness, self.strict)?;
+        self.slot.write_scalar(encoded);
         self.value_sink
             .record_value(self.path, || data_value_to_json(value))
     }
@@ -281,7 +281,7 @@ impl LeafWriter<'_, '_> {
         values: &[DataValue],
     ) -> Result<(), LayoutError> {
         for (index, value) in values.iter().enumerate() {
-            let encoded = value.encode(scalar_type, self.endianness, self.strict)?;
+            let encoded = encode_scalar(value, scalar_type, self.endianness, self.strict)?;
             self.slot.write_element(index, encoded);
         }
         self.value_sink
@@ -337,7 +337,7 @@ impl LeafWriter<'_, '_> {
         }
 
         for (index, value) in data.iter().flatten().enumerate() {
-            let encoded = value.encode(scalar_type, self.endianness, self.strict)?;
+            let encoded = encode_scalar(value, scalar_type, self.endianness, self.strict)?;
             self.slot.write_element(index, encoded);
         }
         self.value_sink

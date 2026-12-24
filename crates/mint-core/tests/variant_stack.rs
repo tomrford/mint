@@ -1,3 +1,5 @@
+#![cfg(feature = "excel")]
+
 #[path = "common/mod.rs"]
 mod common;
 

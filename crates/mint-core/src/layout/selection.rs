@@ -52,12 +52,18 @@ impl BlockSelector {
     }
 }
 
-pub(crate) struct LayoutSelection<'a> {
-    layouts: Vec<(PathBuf, Config)>,
+#[derive(Debug)]
+pub struct NamedLayout {
+    pub name: PathBuf,
+    pub config: Config,
+}
+
+pub(crate) struct LayoutSelection<'a, L> {
+    layouts: L,
     selectors: Vec<(usize, Option<&'a str>)>,
 }
 
-impl<'a> LayoutSelection<'a> {
+impl<'a> LayoutSelection<'a, Vec<NamedLayout>> {
     pub(crate) fn files(selectors: &'a [BlockSelector]) -> Result<Self, LayoutError> {
         let mut paths = HashMap::new();
         let mut files = IndexMap::new();
@@ -85,33 +91,35 @@ impl<'a> LayoutSelection<'a> {
         let paths = files.into_values().collect::<Vec<_>>();
         let layouts = paths
             .into_par_iter()
-            .map(|path| super::load_layout(path).map(|config| (path.clone(), config)))
+            .map(|path| {
+                super::load_layout(path).map(|config| NamedLayout {
+                    name: path.clone(),
+                    config,
+                })
+            })
             .collect::<Result<_, _>>()?;
         Ok(Self { layouts, selectors })
     }
+}
 
+impl<'a> LayoutSelection<'a, &'a [NamedLayout]> {
     pub(crate) fn named(
-        layouts: impl IntoIterator<Item = (PathBuf, Config)>,
+        layouts: &'a [NamedLayout],
         selectors: &'a [BlockSelector],
     ) -> Result<Self, LayoutError> {
-        let mut indexed = IndexMap::new();
-        for (name, config) in layouts {
-            match indexed.entry(name) {
-                indexmap::map::Entry::Occupied(entry) => {
-                    return Err(LayoutError::FileError(format!(
-                        "duplicate layout name '{}'",
-                        entry.key().display()
-                    )));
-                }
-                indexmap::map::Entry::Vacant(entry) => {
-                    entry.insert(config);
-                }
+        let mut indexed = HashMap::new();
+        for (index, layout) in layouts.iter().enumerate() {
+            if indexed.insert(&layout.name, index).is_some() {
+                return Err(LayoutError::FileError(format!(
+                    "duplicate layout name '{}'",
+                    layout.name.display()
+                )));
             }
         }
         let selectors = selectors
             .iter()
             .map(|selector| {
-                let index = indexed.get_index_of(&selector.layout).ok_or_else(|| {
+                let &index = indexed.get(&selector.layout).ok_or_else(|| {
                     let mut available = indexed
                         .keys()
                         .map(|path| path.display().to_string())
@@ -126,18 +134,18 @@ impl<'a> LayoutSelection<'a> {
                 Ok((index, selector.block.as_deref()))
             })
             .collect::<Result<_, LayoutError>>()?;
-        Ok(Self {
-            layouts: indexed.into_iter().collect(),
-            selectors,
-        })
+        Ok(Self { layouts, selectors })
     }
+}
 
+impl<L: AsRef<[NamedLayout]>> LayoutSelection<'_, L> {
     pub(crate) fn prepare(&self) -> Result<PreparedSelection<'_>, SelectionError> {
-        let mut roots = vec![IndexMap::new(); self.layouts.len()];
+        let layouts = self.layouts.as_ref();
+        let mut roots = vec![IndexMap::new(); layouts.len()];
         let mut order = Vec::new();
         for &(index, name) in &self.selectors {
-            let (path, config) = &self.layouts[index];
-            for (name, block) in select_blocks(config, name, Some(path))? {
+            let layout = &layouts[index];
+            for (name, block) in select_blocks(&layout.config, name, Some(&layout.name))? {
                 let (block_index, previous) = roots[index].insert_full(name.as_str(), block);
                 if previous.is_none() {
                     order.push((index, block_index));
@@ -147,12 +155,12 @@ impl<'a> LayoutSelection<'a> {
         if order.is_empty() {
             return Err(LayoutError::NoBlocksProvided.into());
         }
-        let groups = self
-            .layouts
+        let groups = layouts
             .par_iter()
             .zip(roots)
-            .map(|((path, config), roots)| {
-                plan_layout(config, roots)
+            .map(|(layout, roots)| {
+                let path = &layout.name;
+                plan_layout(&layout.config, roots)
                     .map(|plan| (path.as_path(), plan))
                     .map_err(|error| match error {
                         LayoutError::InBlock { block, source } => SelectionError::InBlock {

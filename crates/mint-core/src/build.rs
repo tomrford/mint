@@ -2,9 +2,8 @@ use crate::data::DataSource;
 use crate::data::error::DataError;
 use crate::error::MintError;
 use crate::layout::abi::uniform_address_unit_octets;
-use crate::layout::block::Config;
 use crate::layout::emit;
-pub use crate::layout::selection::BlockSelector;
+pub use crate::layout::selection::{BlockSelector, NamedLayout};
 use crate::layout::selection::{LayoutSelection, SelectedBlock, SelectionError};
 use crate::layout::used_values::ValueCollector;
 use crate::output;
@@ -13,7 +12,6 @@ use crate::output::{DataRange, OutputFormat};
 use rayon::prelude::*;
 use std::ops::Deref;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub struct BlockStat {
@@ -67,22 +65,12 @@ pub struct BuildStats {
     pub blocks_processed: usize,
     pub total_allocated: u64,
     pub total_reserved: u64,
-    #[deprecated(note = "Scheduled for removal in mint-core 3.0")]
-    pub total_duration: Duration,
     pub block_stats: Vec<BlockStat>,
 }
 
 impl BuildStats {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    #[allow(
-        deprecated,
-        reason = "Keep reporting elapsed time to mint-core 2.x callers"
-    )]
-    fn record_duration(&mut self, duration: Duration) {
-        self.total_duration = duration;
     }
 
     pub fn add_block(&mut self, stat: BlockStat) {
@@ -105,12 +93,6 @@ pub struct BuildRequest<'a> {
     pub capture_values: bool,
 }
 
-#[derive(Debug)]
-pub struct NamedLayout {
-    pub name: PathBuf,
-    pub config: Config,
-}
-
 pub struct BuildFromLayoutsRequest<'a> {
     pub layouts: Vec<NamedLayout>,
     pub blocks: Vec<BlockSelector>,
@@ -127,6 +109,8 @@ pub struct BuildArtifact {
 }
 
 impl BuildArtifact {
+    /// Render the emitted ranges at their octet addresses. On 32-bit targets,
+    /// only single-range Intel HEX can include a byte at `0xFFFFFFFF`.
     pub fn render(&self, format: OutputFormat, record_width: usize) -> Result<String, OutputError> {
         output::render(&self.ranges, record_width, format)
     }
@@ -163,44 +147,24 @@ fn build_from_files<'a, S: Deref<Target = dyn DataSource + 'a>>(
     capture_values: bool,
     load_data_source: impl FnOnce() -> Result<Option<S>, DataError>,
 ) -> Result<BuildArtifact, MintError> {
-    let start_time = Instant::now();
     let selection = LayoutSelection::files(blocks)?;
-    build_resolved(
-        &selection,
-        strict,
-        capture_values,
-        load_data_source,
-        start_time,
-    )
+    build_resolved(&selection, strict, capture_values, load_data_source)
 }
 
 pub fn build_from_layouts(
     request: BuildFromLayoutsRequest<'_>,
 ) -> Result<BuildArtifact, MintError> {
-    let start_time = Instant::now();
-
-    let selection = LayoutSelection::named(
-        request
-            .layouts
-            .into_iter()
-            .map(|layout| (layout.name, layout.config)),
-        &request.blocks,
-    )?;
-    build_resolved(
-        &selection,
-        request.strict,
-        request.capture_values,
-        || Ok(request.data_source),
-        start_time,
-    )
+    let selection = LayoutSelection::named(&request.layouts, &request.blocks)?;
+    build_resolved(&selection, request.strict, request.capture_values, || {
+        Ok(request.data_source)
+    })
 }
 
 fn build_resolved<'a, S: Deref<Target = dyn DataSource + 'a>>(
-    selection: &LayoutSelection<'_>,
+    selection: &LayoutSelection<'_, impl AsRef<[NamedLayout]>>,
     strict: bool,
     capture_values: bool,
     load_data_source: impl FnOnce() -> Result<Option<S>, DataError>,
-    start_time: Instant,
 ) -> Result<BuildArtifact, MintError> {
     let prepared = selection.prepare().map_err(|error| match error {
         SelectionError::Layout(error) => error.into(),
@@ -238,7 +202,6 @@ fn build_resolved<'a, S: Deref<Target = dyn DataSource + 'a>>(
         })
         .collect();
 
-    stats.record_duration(start_time.elapsed());
     Ok(BuildArtifact {
         ranges,
         stats,

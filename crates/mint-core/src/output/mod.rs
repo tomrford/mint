@@ -79,29 +79,6 @@ impl DataRange {
     }
 }
 
-#[deprecated(note = "Scheduled for removal in mint-core 3.0")]
-pub fn bytestream_to_datarange(
-    bytestream: Vec<u8>,
-    header: &Header,
-    abi: Abi,
-) -> Result<DataRange, OutputError> {
-    if bytestream.len() > header.length as usize {
-        return Err(OutputError::HexOutputError(
-            "Bytestream length exceeds block length.".to_owned(),
-        ));
-    }
-
-    let unit_octets = abi.address_unit_octets();
-    check_unit_multiple("block length", header.length as usize, unit_octets)
-        .map_err(OutputError::AddressRangeError)?;
-    check_unit_multiple("bytestream length", bytestream.len(), unit_octets)
-        .map_err(OutputError::AddressRangeError)?;
-    checked_octet_start(header.start_address, unit_octets)
-        .map_err(OutputError::AddressRangeError)?;
-
-    Ok(DataRange::from_block(bytestream, header, abi))
-}
-
 pub(crate) fn render(
     ranges: &[DataRange],
     record_width: usize,
@@ -133,6 +110,14 @@ pub(crate) fn render(
             .map_err(OutputError::AddressRangeError)?;
         let allocation = checked_octet_range(range.start_address, len as u64, unit_octets)
             .map_err(OutputError::AddressRangeError)?;
+        // bin_file computes exclusive ends in usize for segment merging and
+        // S-record address checks. A single HEX segment needs only its start.
+        if allocation.end > usize::MAX as u64 && (ranges.len() > 1 || format == OutputFormat::Mot) {
+            return Err(OutputError::AddressRangeError(
+                "only single-range Intel HEX can include address 0xFFFFFFFF on a 32-bit target"
+                    .into(),
+            ));
+        }
         bf.add_bytes(
             range.bytestream.as_slice(),
             Some(allocation.start as usize),

@@ -4,14 +4,30 @@ use crate::layout::error::LayoutError;
 use crate::layout::resolved::{
     BoundLeafKind, LayoutNode, LeafDimensions, PlannedBranch, PlannedLeaf,
 };
-use crate::layout::selection::{BlockSelector, LayoutSelection, SelectedBlock, SelectionError};
+use crate::layout::selection::{
+    BlockSelector, LayoutSelection, NamedLayout, SelectedBlock, SelectionError,
+};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
 /// Generate a complete C11 header for the selected layout blocks.
 pub fn generate(blocks: &[BlockSelector]) -> Result<String, MintError> {
-    let selection = LayoutSelection::files(blocks)?;
+    generate_selected(LayoutSelection::files(blocks)?)
+}
+
+/// Generate a C11 header from parsed layouts. Selectors refer to layout names
+/// without resolving paths or reading files.
+pub fn generate_from_layouts(
+    layouts: &[NamedLayout],
+    blocks: &[BlockSelector],
+) -> Result<String, MintError> {
+    generate_selected(LayoutSelection::named(layouts, blocks)?)
+}
+
+fn generate_selected(
+    selection: LayoutSelection<'_, impl AsRef<[NamedLayout]>>,
+) -> Result<String, MintError> {
     let prepared = selection.prepare().map_err(|error| match error {
         SelectionError::Layout(error) => error.into(),
         SelectionError::InBlock {

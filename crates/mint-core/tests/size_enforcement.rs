@@ -1,16 +1,8 @@
 use mint_core::build::BlockSelector;
-use mint_core::data::{ExcelDataSource, ExcelDataSourceOptions};
+use mint_core::data::JsonDataSource;
 
 #[path = "common/mod.rs"]
 mod common;
-
-fn default_excel_source() -> ExcelDataSource {
-    ExcelDataSource::from_path(
-        "tests/data/data.xlsx",
-        ExcelDataSourceOptions::new(vec!["Default".to_owned()]),
-    )
-    .expect("datasource loads")
-}
 
 #[test]
 fn materialized_block_limit_fails_before_allocation() {
@@ -348,7 +340,11 @@ matrix = { name = "CalibrationMatrix", type = "i16", SIZE = [5, 3] }
 
     let path = common::write_layout_file("test_uppercase_size_2d", layout_toml);
 
-    let ds = default_excel_source();
+    let ds = JsonDataSource::from_str(
+        r#"{"Default":{"CalibrationMatrix":[[1,2,3],[4,5,6],[7,8,9]]}}"#,
+        &["Default".into()],
+    )
+    .expect("matrix loads");
 
     let error = common::build_block(&path, "block", false, Some(&ds))
         .expect_err("SIZE should reject underfilled 2D array");
