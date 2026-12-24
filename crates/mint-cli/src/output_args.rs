@@ -41,7 +41,7 @@ pub struct OutputArgs {
 
     #[arg(
         long,
-        help = "Print each block's address range, space used and checksum"
+        help = "Show reserved space, utilisation, unused capacity and alignment padding, plus block addresses and checksums"
     )]
     pub stats: bool,
 

@@ -1,4 +1,7 @@
-use comfy_table::{Attribute, Cell, CellAlignment, ContentArrangement, Table, presets::NOTHING};
+use comfy_table::{
+    Attribute, Cell, CellAlignment, ContentArrangement, Table,
+    presets::{ASCII_FULL_CONDENSED, NOTHING},
+};
 use mint_core::build::BuildStats;
 use mint_core::inspect::{BlockLayout, Dimensions, FieldKind};
 use mint_core::layout::error::LayoutError;
@@ -62,12 +65,21 @@ pub fn print_layout(block: &BlockLayout<'_>) -> Result<(), LayoutError> {
         }
         table.add_row(row);
     }
+    let stats = block.layout_stats;
     println!(
         "{} ({})  start 0x{:X}  length {} octets",
         block.name,
         block.abi.name(),
         block.start_address,
-        block.length
+        stats.allocated_size
+    );
+    println!(
+        "{} reserved ({:.1}%)  {} field capacity  {} alignment padding  {} free",
+        stats.reserved_size,
+        stats.space_reserved_pct(),
+        stats.field_capacity(),
+        stats.alignment_padding,
+        stats.free_space()
     );
     println!("{table}\n");
     Ok(())
@@ -90,27 +102,32 @@ pub fn print_summary(stats: &BuildStats) {
 pub fn print_detailed(stats: &BuildStats) {
     let mut summary_table = Table::new();
     summary_table
+        .load_preset(ASCII_FULL_CONDENSED)
         .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header(vec![
-            Cell::new("Build Summary")
-                .add_attribute(Attribute::Bold)
-                .set_alignment(comfy_table::CellAlignment::Left),
+        .set_header([
+            Cell::new("Build Summary").add_attribute(Attribute::Bold),
             Cell::new(""),
         ]);
-
-    summary_table.add_row(vec![
-        "Blocks Processed",
-        &format!("{}", stats.blocks_processed),
-    ]);
-    summary_table.add_row(vec![
-        "Total Allocated",
-        &format_bytes(stats.total_allocated),
-    ]);
-    summary_table.add_row(vec!["Total Reserved", &format_bytes(stats.total_reserved)]);
-    summary_table.add_row(vec![
+    if let Some(values) = summary_table.column_mut(1) {
+        values.set_cell_alignment(CellAlignment::Right);
+    }
+    summary_table.add_row(["Blocks Processed", &stats.blocks_processed.to_string()]);
+    for (label, bytes) in [
+        ("Total Allocated", stats.total_allocated),
+        ("Total Reserved", stats.total_reserved),
+        ("  Alignment Padding", stats.total_alignment_padding),
+        ("  Field Capacity", stats.field_capacity()),
+        ("    Data", stats.data_size()),
+        ("    Unused Capacity", stats.total_unused_capacity),
+        ("Free Space", stats.free_space()),
+    ] {
+        summary_table.add_row([label, &format_bytes(bytes)]);
+    }
+    summary_table.add_row([
         "Space Reserved",
         &format!("{:.1}%", stats.space_reserved_pct()),
     ]);
+    summary_table.add_row(["Utilisation", &format!("{:.1}%", stats.utilisation_pct())]);
 
     println!("{summary_table}\n");
 
@@ -121,11 +138,12 @@ pub fn print_detailed(stats: &BuildStats) {
             Cell::new("Block").add_attribute(Attribute::Bold),
             Cell::new("Address Range (target units)").add_attribute(Attribute::Bold),
             Cell::new("Reserved/Allocated (bytes)").add_attribute(Attribute::Bold),
-            Cell::new("Space Reserved").add_attribute(Attribute::Bold),
+            Cell::new("Usage (bytes)").add_attribute(Attribute::Bold),
             Cell::new("Checksum Value").add_attribute(Attribute::Bold),
         ]);
 
     for block in &stats.block_stats {
+        let layout = block.layout_stats;
         detail_table.add_row(vec![
             Cell::new(block.display_name()),
             Cell::new(format_address_range(
@@ -133,11 +151,20 @@ pub fn print_detailed(stats: &BuildStats) {
                 block.allocated_address_units(),
             )),
             Cell::new(format!(
-                "{}/{}",
-                format_bytes(u64::from(block.reserved_size)),
-                format_bytes(u64::from(block.allocated_size))
+                "{}/{} ({:.1}%)\n{} field capacity\n{} free",
+                layout.reserved_size,
+                layout.allocated_size,
+                block.space_reserved_pct(),
+                layout.field_capacity(),
+                layout.free_space()
             )),
-            Cell::new(format!("{:.1}%", block.space_reserved_pct())),
+            Cell::new(format!(
+                "{} data ({:.1}%)\n{} unused capacity\n{} alignment padding",
+                block.data_size(),
+                block.utilisation_pct(),
+                block.unused_capacity,
+                layout.alignment_padding
+            )),
             Cell::new(format_checksum_values(&block.checksum_values)),
         ]);
     }

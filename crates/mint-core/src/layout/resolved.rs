@@ -9,6 +9,7 @@ use super::error::{LayoutError, in_field_path};
 use super::scalar_type::{IntWidth, ScalarType};
 use super::settings::ChecksumConfig;
 use super::value::{DataValue, InputValue, ValueSource};
+use crate::build::LayoutStats;
 use indexmap::IndexMap;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -248,6 +249,7 @@ pub(crate) enum BoundLeafKind<'a, F = u64> {
 
 pub(crate) struct StagedBlock<'a> {
     block: &'a Block,
+    layout_stats: LayoutStats,
     abi: Abi,
     allocation: Range<u64>,
     root: LayoutBranch<'a, BoundLeafKind<'a, &'a str>>,
@@ -268,6 +270,7 @@ impl<'a> StagedBlock<'a> {
         })?;
         Ok(PlannedBlock {
             block: self.block,
+            layout_stats: self.layout_stats,
             abi: self.abi,
             allocation: self.allocation,
             root,
@@ -277,6 +280,7 @@ impl<'a> StagedBlock<'a> {
 
 pub(crate) struct PlannedBlock<'a> {
     pub(crate) block: &'a Block,
+    pub(crate) layout_stats: LayoutStats,
     pub(crate) abi: Abi,
     pub(crate) allocation: Range<u64>,
     pub(crate) root: PlannedBranch<'a>,
@@ -365,9 +369,13 @@ impl<'a> ResolvedLayout<'a> {
         .map_err(LayoutError::InvalidLayout)?;
 
         let mut fingerprint_targets = Vec::new();
+        let mut field_capacity = 0;
         let root = self
             .root
             .try_map_leaves_ref(&mut Vec::new(), &mut |path, leaf| {
+                // Count only scalar storage. All other octets in the resolved
+                // structure are ABI padding, including any array stride gaps.
+                field_capacity += element_count(leaf.dimensions)? * leaf.scalar_abi.storage_size;
                 let kind = stage_leaf(leaf, name, block.header.start_address, config, path)
                     .map_err(|error| in_field_path(path, error))?;
                 if let BoundLeafKind::Fingerprint(target) = kind {
@@ -377,6 +385,11 @@ impl<'a> ResolvedLayout<'a> {
             })?;
         Ok(StagedBlock {
             block,
+            layout_stats: LayoutStats {
+                allocated_size: block.header.length,
+                reserved_size: total_size as u32,
+                alignment_padding: (total_size - field_capacity) as u32,
+            },
             abi: self.abi,
             allocation,
             root,
@@ -912,19 +925,22 @@ fn bind_leaf_fingerprint<'a>(
     })
 }
 
+fn element_count(dimensions: LeafDimensions) -> Result<usize, LayoutError> {
+    match dimensions {
+        LeafDimensions::Scalar => Ok(1),
+        LeafDimensions::OneD { len, .. } => Ok(len),
+        LeafDimensions::TwoD { rows, cols, .. } => rows
+            .checked_mul(cols)
+            .ok_or_else(|| layout_size_error("array element count overflow")),
+    }
+}
+
 fn leaf_size(scalar_abi: ScalarAbi, dimensions: LeafDimensions) -> Result<usize, LayoutError> {
-    let (elements, element_size) = match dimensions {
-        LeafDimensions::Scalar => (1, scalar_abi.storage_size),
-        LeafDimensions::OneD { len, .. } => (len, scalar_abi.array_stride),
-        LeafDimensions::TwoD { rows, cols, .. } => {
-            let elements = rows
-                .checked_mul(cols)
-                .ok_or_else(|| layout_size_error("array element count overflow"))?;
-            (elements, scalar_abi.array_stride)
-        }
-    };
-    elements
-        .checked_mul(element_size)
+    if dimensions == LeafDimensions::Scalar {
+        return Ok(scalar_abi.storage_size);
+    }
+    element_count(dimensions)?
+        .checked_mul(scalar_abi.array_stride)
         .ok_or_else(|| layout_size_error("array byte count overflow"))
 }
 

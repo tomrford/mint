@@ -55,7 +55,7 @@ Dotted paths form nested aggregates. Fields are placed in declaration order, and
 | --- | --- | --- | --- |
 | `start_address` | `u32` | required | Block address in target address units |
 | `length` | `u32` | required | Allocated octets |
-| `padding` | `u8` | `0xFF` | Fill for alignment gaps, tail padding, unused array and string elements, and the allocated space after the data |
+| `padding` | `u8` | `0xFF` | Fill for alignment gaps, tail padding and unused array and string elements |
 
 The resolved data must fit in `length` and in mint's 256 MiB in-memory limit. On profiles with address units wider than one octet, `length` and the resolved data size must be multiples of the unit width. The block's octet-addressed output range must fit the 32-bit address space.
 

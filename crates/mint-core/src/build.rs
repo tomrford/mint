@@ -14,6 +14,33 @@ use rayon::prelude::*;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
+/// Space in octets fixed by a block's layout, independent of input values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayoutStats {
+    /// Configured block length.
+    pub allocated_size: u32,
+    /// Size of the complete structure, including padding.
+    pub reserved_size: u32,
+    /// Gaps between fields, aggregate tails and array stride padding.
+    pub alignment_padding: u32,
+}
+
+impl LayoutStats {
+    /// Storage for all field elements, including unused slots.
+    pub fn field_capacity(&self) -> u32 {
+        self.reserved_size - self.alignment_padding
+    }
+
+    /// Unreserved octets beyond the structure, omitted from the image.
+    pub fn free_space(&self) -> u32 {
+        self.allocated_size - self.reserved_size
+    }
+
+    pub fn space_reserved_pct(&self) -> f64 {
+        percentage(self.reserved_size.into(), self.allocated_size.into())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BlockStat {
     pub layout: PathBuf,
@@ -22,10 +49,9 @@ pub struct BlockStat {
     pub start_address: u32,
     /// Width of one target addressable unit.
     pub address_unit_bits: usize,
-    /// Allocated block size in octets.
-    pub allocated_size: u32,
-    /// Emitted payload size in octets.
-    pub reserved_size: u32,
+    pub layout_stats: LayoutStats,
+    /// Octets in unused array, string, matrix and reference list slots.
+    pub unused_capacity: u32,
     pub checksum_values: Vec<u32>,
 }
 
@@ -35,29 +61,39 @@ impl BlockStat {
     }
 
     pub fn allocated_address_units(&self) -> u64 {
+        let allocated = self.layout_stats.allocated_size;
         debug_assert!(
             self.address_unit_bits >= 8
                 && self.address_unit_bits.is_multiple_of(8)
-                && (self.allocated_size as usize).is_multiple_of(self.address_unit_bits / 8),
+                && (allocated as usize).is_multiple_of(self.address_unit_bits / 8),
             "build statistics must contain a whole number of target address units"
         );
         let unit_octets = (self.address_unit_bits / 8).max(1) as u64;
-        u64::from(self.allocated_size) / unit_octets
+        u64::from(allocated) / unit_octets
     }
 
     pub fn space_reserved_pct(&self) -> f64 {
-        reserved_pct(
-            u64::from(self.reserved_size),
-            u64::from(self.allocated_size),
+        self.layout_stats.space_reserved_pct()
+    }
+
+    /// Octets occupied by applied values, including generated fields.
+    pub fn data_size(&self) -> u32 {
+        self.layout_stats.field_capacity() - self.unused_capacity
+    }
+
+    pub fn utilisation_pct(&self) -> f64 {
+        percentage(
+            self.data_size().into(),
+            self.layout_stats.allocated_size.into(),
         )
     }
 }
 
-fn reserved_pct(reserved: u64, allocated: u64) -> f64 {
+fn percentage(size: u64, allocated: u64) -> f64 {
     if allocated == 0 {
         0.0
     } else {
-        (reserved as f64 / allocated as f64) * 100.0
+        (size as f64 / allocated as f64) * 100.0
     }
 }
 
@@ -66,6 +102,8 @@ pub struct BuildStats {
     pub blocks_processed: usize,
     pub total_allocated: u64,
     pub total_reserved: u64,
+    pub total_alignment_padding: u64,
+    pub total_unused_capacity: u64,
     pub block_stats: Vec<BlockStat>,
 }
 
@@ -76,13 +114,31 @@ impl BuildStats {
 
     pub fn add_block(&mut self, stat: BlockStat) {
         self.blocks_processed += 1;
-        self.total_allocated += u64::from(stat.allocated_size);
-        self.total_reserved += u64::from(stat.reserved_size);
+        self.total_allocated += u64::from(stat.layout_stats.allocated_size);
+        self.total_reserved += u64::from(stat.layout_stats.reserved_size);
+        self.total_alignment_padding += u64::from(stat.layout_stats.alignment_padding);
+        self.total_unused_capacity += u64::from(stat.unused_capacity);
         self.block_stats.push(stat);
     }
 
     pub fn space_reserved_pct(&self) -> f64 {
-        reserved_pct(self.total_reserved, self.total_allocated)
+        percentage(self.total_reserved, self.total_allocated)
+    }
+
+    pub fn field_capacity(&self) -> u64 {
+        self.total_reserved - self.total_alignment_padding
+    }
+
+    pub fn free_space(&self) -> u64 {
+        self.total_allocated - self.total_reserved
+    }
+
+    pub fn data_size(&self) -> u64 {
+        self.field_capacity() - self.total_unused_capacity
+    }
+
+    pub fn utilisation_pct(&self) -> f64 {
+        percentage(self.data_size(), self.total_allocated)
     }
 }
 
@@ -291,8 +347,8 @@ fn build_single_bytestream(
             block: job.name.to_owned(),
             start_address: data_range.start_address,
             address_unit_bits: data_range.address_unit_bits,
-            allocated_size: data_range.allocated_size,
-            reserved_size: data_range.reserved_size,
+            layout_stats: job.plan.layout_stats,
+            unused_capacity: build_output.unused_capacity,
             checksum_values: build_output.checksum_values,
         };
 

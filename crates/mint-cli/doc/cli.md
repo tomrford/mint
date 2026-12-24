@@ -15,7 +15,9 @@ mint header layout.toml -o layout.h
 
 `mint layout show layout.toml config` shows the resolved structure of `config` without loading any values from a data source. Compare `Offset` with the firmware's field offsets from the start of the block. The table uses octets except for `Words`, which gives the same offset in 16-bit words on C28x.
 
-`Size` includes all elements and padding. `Storage` is the size of one scalar and `Stride` is the distance between array elements. `Tail` counts padding after a struct's last member. The `<root>` row covers the entire struct, which can be smaller than the allocated block length.
+The block length is the allocation. The **reserved** size is the size of the root struct. It includes **field capacity** (storage for every declared element) and **alignment padding** (gaps between fields, struct tails and any gaps between array elements). The remaining allocation is **free space** and does not appear in the output image.
+
+`Size` includes all elements and padding. `Storage` is the size of one scalar and `Stride` is the distance between array elements. `Tail` counts padding after a struct's last member.
 
 ## Build output
 
@@ -27,7 +29,9 @@ Integer fields retain their full precision in the JSON file. A JavaScript reader
 
 Bitmap keys use source names or `reserved_<bit offset>_<bits>` for literals. When a key repeats, the later sub-field uses `bits_<bit offset>_<bits>`, with underscores appended as needed to make it unique.
 
-`--stats` prints a build summary table (blocks processed, total allocated/reserved bytes, percentage reserved) and a per-block table listing each block's address range in target units, reserved/allocated octets, percentage reserved, and computed checksums.
+`--stats` shows the space breakdown for the whole build and each block, with address ranges in target units and computed checksums. A build splits field capacity into **data** and **unused capacity**. Data includes defaults, literals and generated values, even when they match the padding byte. Unused capacity counts unfilled array elements, string slots, matrix rows and zero-filled reflist slots. For example, four bytes in a `u8` string with `size = 100` leave 96 bytes unused. With `SIZE = 100`, the same input fails the length check.
+
+**Space reserved** is the reserved size divided by the allocation. **Utilisation** is the data size divided by the allocation. Build percentages use the sums across all selected blocks.
 
 ## Fingerprints in a build system
 

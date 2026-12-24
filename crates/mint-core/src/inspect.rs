@@ -1,4 +1,5 @@
 //! Inspect resolved storage and parameter uses without loading any data.
+pub use crate::build::LayoutStats;
 use crate::layout::abi::{Abi, ScalarAbi};
 use crate::layout::block::Config;
 pub use crate::layout::entry::LeafDimensions as Dimensions;
@@ -16,8 +17,7 @@ pub struct BlockLayout<'a> {
     pub abi: Abi,
     /// Start address in target address units.
     pub start_address: u32,
-    /// Allocated length in octets.
-    pub length: u32,
+    pub layout_stats: LayoutStats,
     /// Root first, followed by each aggregate and its children in declaration order.
     pub fields: Vec<Field<'a>>,
 }
@@ -99,7 +99,7 @@ pub(crate) fn describe<'a>(name: &'a str, plan: &PlannedBlock<'a>) -> BlockLayou
         name,
         abi: plan.abi,
         start_address: plan.block.header.start_address,
-        length: plan.block.header.length,
+        layout_stats: plan.layout_stats,
         fields,
     }
 }

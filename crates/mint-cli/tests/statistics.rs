@@ -15,6 +15,7 @@ length = 0x100
 
 [block.data]
 value = { value = 1, type = "u16" }
+label = { value = "é", type = "u16", size = 5 }
 "#,
     );
     let output_path = common::unique_out_path("c28x_stats", "hex");
@@ -35,4 +36,10 @@ value = { value = 1, type = "u16" }
     assert!(stdout.contains("Reserved/Allocated (bytes)"), "{stdout}");
     assert!(stdout.contains("0x1000-0x107F"), "{stdout}");
     assert!(!stdout.contains("0x1000-0x10FF"), "{stdout}");
+    // Each UTF-8 byte occupies a word. Six octets contain data and six are unused.
+    assert!(stdout.contains("Unused Capacity"), "{stdout}");
+    assert!(stdout.contains("Alignment Padding"), "{stdout}");
+    assert!(stdout.contains("244 bytes"), "{stdout}");
+    assert_eq!(stdout.matches("2.3%").count(), 2, "{stdout}");
+    assert_eq!(stdout.matches("4.7%").count(), 2, "{stdout}");
 }
