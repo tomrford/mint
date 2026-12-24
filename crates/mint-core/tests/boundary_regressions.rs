@@ -251,6 +251,22 @@ word = {{ value = 0x{value:X}, type = "u32" }}
         .render(OutputFormat::Hex, 16)
         .expect("IHex32 renders");
     assert_eq!(ihex32, ":020000040002F8\n:04001000AABBCCDDDE\n:00000001FF");
+
+    // A sparse image with a 64 KiB crossing and the last addressable octet.
+    let mut image = build_u32(0xFFFF_FFFC, 0xAABB_CCDD);
+    image.ranges.extend(build_u32(0xFFFE, 0x0102_0304).ranges);
+    assert_eq!(
+        image.render(OutputFormat::Hex, 16).unwrap(),
+        ":02FFFE000102FE\n:020000040001F9\n:020000000304F7\n:02000004FFFFFC\n:04FFFC00AABBCCDDF3\n:00000001FF"
+    );
+    assert_eq!(
+        image.render(OutputFormat::Mot, 16).unwrap(),
+        "S3090000FFFE01020304EF\nS309FFFFFFFCAABBCCDDEF\nS5030002FA"
+    );
+    image.ranges.extend(build_u32(0x10000, 0x0102_0304).ranges);
+    for format in [OutputFormat::Hex, OutputFormat::Mot] {
+        assert!(image.render(format, 16).is_err(), "overlap in {format:?}");
+    }
 }
 
 #[cfg(feature = "excel")]

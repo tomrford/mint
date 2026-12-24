@@ -110,8 +110,7 @@ pub struct BuildArtifact {
 }
 
 impl BuildArtifact {
-    /// Render the emitted ranges at their octet addresses. On 32-bit targets,
-    /// only single-range Intel HEX can include a byte at `0xFFFFFFFF`.
+    /// Render the emitted ranges at their octet addresses.
     pub fn render(&self, format: OutputFormat, record_width: usize) -> Result<String, OutputError> {
         output::render(&self.ranges, record_width, format)
     }
