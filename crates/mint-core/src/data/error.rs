@@ -12,6 +12,11 @@ pub enum DataError {
     #[error("retrieval error: {0}")]
     RetrievalError(String),
 
+    /// No value was supplied by any selected variant. Only this error allows
+    /// callers to substitute a layout default.
+    #[error("retrieval error: {0}")]
+    MissingValue(String),
+
     #[error("data source error: {0}")]
     MiscError(String),
 
@@ -24,6 +29,14 @@ pub enum DataError {
 }
 
 impl DataError {
+    pub(crate) fn is_missing(&self) -> bool {
+        match self {
+            Self::MissingValue(_) => true,
+            Self::WhileRetrieving { source, .. } => source.is_missing(),
+            _ => false,
+        }
+    }
+
     pub(super) fn while_retrieving<T>(
         name: &str,
         retrieve: impl FnOnce() -> Result<T, Self>,

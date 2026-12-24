@@ -1,23 +1,16 @@
 use super::error::LayoutError;
 use super::scalar_type::{IntWidth, ScalarType, unsupported_fixed_point_error};
-use super::value::{DataValue, ValueSource};
+use super::value::{DataValue, InputValue, ValueSource};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 
-const LEAF_SOURCE_KEYS: &[&str] = &[
-    "name",
-    "value",
-    "bitmap",
-    "ref",
-    "checksum",
-    "const",
-    "fingerprint",
-];
+const LEAF_SOURCE_KEYS: &[&str] = &["value", "bitmap", "ref", "checksum", "const", "fingerprint"];
 const LEAF_KEYS: &[&str] = &[
     "type",
     "size",
     "SIZE",
     "name",
+    "default",
     "value",
     "bitmap",
     "ref",
@@ -43,8 +36,27 @@ struct RawLeafEntry {
     size: Option<SizeSource>,
     #[serde(rename = "SIZE")]
     strict_size: Option<SizeSource>,
+    name: Option<String>,
+    default: Option<toml::Value>,
     #[serde(flatten)]
-    source: EntrySource,
+    source: toml::Table,
+}
+
+#[derive(Debug, Default)]
+pub struct Input {
+    pub name: Option<String>,
+    pub default: Option<InputValue>,
+}
+
+impl LeafEntry {
+    pub(super) fn input(scalar_type: ScalarType) -> Self {
+        Self {
+            scalar_type,
+            size: None,
+            strict_size: false,
+            source: EntrySource::Input(Input::default()),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for LeafEntry {
@@ -53,7 +65,7 @@ impl<'de> Deserialize<'de> for LeafEntry {
         D: Deserializer<'de>,
     {
         let table = toml::Table::deserialize(deserializer)?;
-        validate_keys::<D::Error>(&table, "leaf", LEAF_KEYS, LEAF_SOURCE_KEYS)?;
+        validate_keys::<D::Error>(&table, "leaf", LEAF_KEYS, LEAF_SOURCE_KEYS, false)?;
 
         if table.contains_key("size") && table.contains_key("SIZE") {
             return Err(D::Error::custom(
@@ -64,11 +76,39 @@ impl<'de> Deserialize<'de> for LeafEntry {
         let raw: RawLeafEntry = toml::Value::Table(table)
             .try_into()
             .map_err(D::Error::custom)?;
+        let size = raw.size.or(raw.strict_size);
+        let source = if raw.source.is_empty() {
+            let default = raw
+                .default
+                .map(|value| match size {
+                    None => value.try_into().map(InputValue::Scalar),
+                    Some(SizeSource::OneD(_)) => value.try_into().map(InputValue::OneD),
+                    Some(SizeSource::TwoD(_)) => value.try_into().map(InputValue::TwoD),
+                })
+                .transpose()
+                .map_err(|e| D::Error::custom(format!("invalid default: {e}")))?;
+            EntrySource::Input(Input {
+                name: raw.name,
+                default,
+            })
+        } else {
+            let source = toml::Value::Table(raw.source)
+                .try_into()
+                .map_err(D::Error::custom)?;
+            if !matches!(source, EntrySource::Value(_))
+                && (raw.name.is_some() || raw.default.is_some())
+            {
+                return Err(D::Error::custom(
+                    "only input fields accept name or default alongside their type",
+                ));
+            }
+            source
+        };
         Ok(Self {
             scalar_type: raw.scalar_type,
-            size: raw.size.or(raw.strict_size),
+            size,
             strict_size: raw.strict_size.is_some(),
-            source: raw.source,
+            source,
         })
     }
 }
@@ -82,8 +122,8 @@ pub enum SizeSource {
 
 #[derive(Debug, Deserialize)]
 pub enum EntrySource {
-    #[serde(rename = "name")]
-    Name(String),
+    #[serde(skip)]
+    Input(Input),
     #[serde(rename = "value")]
     Value(ValueSource),
     #[serde(rename = "bitmap")]
@@ -232,7 +272,13 @@ impl<'de> Deserialize<'de> for BitmapField {
         D: Deserializer<'de>,
     {
         let table = toml::Table::deserialize(deserializer)?;
-        validate_keys::<D::Error>(&table, "bitmap field", BITMAP_KEYS, BITMAP_SOURCE_KEYS)?;
+        validate_keys::<D::Error>(
+            &table,
+            "bitmap field",
+            BITMAP_KEYS,
+            BITMAP_SOURCE_KEYS,
+            true,
+        )?;
         let raw: RawBitmapField = toml::Value::Table(table)
             .try_into()
             .map_err(D::Error::custom)?;
@@ -248,6 +294,7 @@ fn validate_keys<E>(
     kind: &str,
     valid_keys: &[&str],
     source_keys: &[&str],
+    required: bool,
 ) -> Result<(), E>
 where
     E: serde::de::Error,
@@ -259,10 +306,9 @@ where
         .collect::<Vec<_>>();
     if !unknown.is_empty() {
         return Err(E::custom(format!(
-            "unknown {kind} key(s) {}; valid keys are {}, with exactly one source key from {}",
+            "unknown {kind} key(s) {}; valid keys are {}",
             quoted_list(&unknown),
             quoted_list(valid_keys),
-            quoted_list(source_keys)
         )));
     }
 
@@ -271,14 +317,14 @@ where
         .filter(|key| source_keys.contains(&key.as_str()))
         .map(String::as_str)
         .collect::<Vec<_>>();
-    if sources.len() != 1 {
+    if sources.len() > 1 || (required && sources.is_empty()) {
         let found = if sources.is_empty() {
             "none".to_owned()
         } else {
             quoted_list(&sources)
         };
         return Err(E::custom(format!(
-            "{kind} must contain exactly one source key; found {found}; valid source keys are {}",
+            "expected exactly one source key for {kind} with an explicit source; found {found}; valid source keys are {}",
             quoted_list(source_keys)
         )));
     }

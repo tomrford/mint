@@ -7,6 +7,8 @@ use crate::layout::error::LayoutError;
 use crate::layout::resolved::{BoundLeafKind, LayoutNode, PlannedBlock, PlannedBranch};
 use crate::layout::scalar_type::ScalarType;
 use crate::layout::selection::{plan_layout, select_blocks};
+use crate::layout::value::InputValue;
+use std::borrow::Cow;
 
 #[derive(Debug)]
 pub struct BlockLayout<'a> {
@@ -49,7 +51,10 @@ pub enum FieldKind<'a> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Source<'a> {
-    Input(&'a str),
+    Input {
+        name: Cow<'a, str>,
+        default: Option<&'a InputValue>,
+    },
     Bitmap(Vec<BitField<'a>>),
     Literal,
     Reference,
@@ -141,7 +146,10 @@ fn collect<'a>(branch: &PlannedBranch<'a>, path: &mut String, fields: &mut Vec<F
 
 fn source<'a>(kind: &BoundLeafKind<'a>) -> Source<'a> {
     match kind {
-        BoundLeafKind::DataSource(name) => Source::Input(name),
+        BoundLeafKind::DataSource { name, default } => Source::Input {
+            name: name.clone(),
+            default: *default,
+        },
         BoundLeafKind::Bitmap { fields, .. } => Source::Bitmap(
             bitmap_regions(fields)
                 .map(|(offset, field)| BitField {

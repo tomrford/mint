@@ -57,10 +57,11 @@ impl JsonDataSource {
         Ok(Self::new(variant_columns))
     }
 
-    fn lookup(&self, name: &str) -> Option<&Value> {
+    fn lookup(&self, name: &str) -> Result<&Value, DataError> {
         self.variant_columns
             .iter()
             .find_map(|map| map.get(name).filter(|v| !v.is_null()))
+            .ok_or_else(|| DataError::MissingValue("key not found in any variant".into()))
     }
 
     fn value_to_data_value(value: &Value) -> Result<DataValue, DataError> {
@@ -90,11 +91,7 @@ impl JsonDataSource {
 impl DataSource for JsonDataSource {
     fn retrieve_single_value(&self, name: &str) -> Result<DataValue, DataError> {
         DataError::while_retrieving(name, || {
-            let value = self
-                .lookup(name)
-                .ok_or_else(|| DataError::RetrievalError("key not found in any variant".into()))?;
-
-            let dv = Self::value_to_data_value(value)?;
+            let dv = Self::value_to_data_value(self.lookup(name)?)?;
             match dv {
                 DataValue::Str(_) => Err(DataError::RetrievalError(
                     "Found non-numeric single value".to_owned(),
@@ -105,32 +102,21 @@ impl DataSource for JsonDataSource {
     }
 
     fn retrieve_1d_array_or_string(&self, name: &str) -> Result<ValueSource, DataError> {
-        DataError::while_retrieving(name, || {
-            let value = self
-                .lookup(name)
-                .ok_or_else(|| DataError::RetrievalError("key not found in any variant".into()))?;
-
-            match value {
-                Value::Array(arr) => {
-                    let items: Result<Vec<_>, _> =
-                        arr.iter().map(Self::value_to_data_value).collect();
-                    Ok(ValueSource::Array(items?))
-                }
-                Value::String(s) => Ok(ValueSource::Single(DataValue::Str(s.clone()))),
-                _ => Err(DataError::RetrievalError(
-                    "expected array or string for 1D array".to_owned(),
-                )),
+        DataError::while_retrieving(name, || match self.lookup(name)? {
+            Value::Array(arr) => {
+                let items: Result<Vec<_>, _> = arr.iter().map(Self::value_to_data_value).collect();
+                Ok(ValueSource::Array(items?))
             }
+            Value::String(s) => Ok(ValueSource::Single(DataValue::Str(s.clone()))),
+            _ => Err(DataError::RetrievalError(
+                "expected array or string for 1D array".to_owned(),
+            )),
         })
     }
 
     fn retrieve_2d_array(&self, name: &str) -> Result<Vec<Vec<DataValue>>, DataError> {
         DataError::while_retrieving(name, || {
-            let value = self
-                .lookup(name)
-                .ok_or_else(|| DataError::RetrievalError("key not found in any variant".into()))?;
-
-            let Value::Array(outer) = value else {
+            let Value::Array(outer) = self.lookup(name)? else {
                 return Err(DataError::RetrievalError(
                     "expected 2D array (array of arrays)".to_owned(),
                 ));

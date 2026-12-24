@@ -74,7 +74,20 @@ Every block also exposes `<block>.start_address` and `<block>.length` as consts 
 
 ## Fields
 
-Each key in `[<block>.data]` is a field path and each value is an inline table with a `type`, exactly one source key, and `size` or `SIZE` where the source allows it.
+Each key in `[<block>.data]` is a field path. A scalar type string is shorthand for a table containing just `type`. Both forms look up the exact dotted path relative to the block. For example, `device.version` reads the flat JSON key `"device.version"` or the Excel row of that name. Use the table form for a field named `type` to distinguish it from a type declaration.
+
+```toml
+[config.data]
+device.version = "u16"
+gain = { type = "f32", default = 1.0 }
+serial = { type = "u32", name = "SerialNumber" }
+coefficients = { type = "f32", size = 8, default = [1.0, 0.0] }
+magic = { type = "u32", value = 0xCAFE }
+```
+
+`value` fixes the field and disables lookup, even if `name` or `default` is present. Otherwise `name` replaces the path as the lookup key. The field uses its own `default` only after [variant lookup](sources.md#variants) finds no value or when building without a data source. An input with no default is required. Fields sharing a key can have different defaults.
+
+Choose at most one of `value`, `const`, `bitmap`, `ref`, `checksum` or `fingerprint`. Only ordinary inputs and fixed `value` fields accept `name` and `default`.
 
 | Key | Meaning |
 | --- | --- |
@@ -82,6 +95,7 @@ Each key in `[<block>.data]` is a field path and each value is an inline table w
 | `value` | Literal scalar, boolean, string or one-dimensional array |
 | `const` | Name of a const |
 | `name` | Data-source lookup key, matched exactly and case-sensitively |
+| `default` | Fallback for the whole input, with the field's shape and conversion rules |
 | `bitmap` | Bit fields packed into one integer |
 | `ref` | Address of a field in the same block, or a literal address; an array makes a reflist |
 | `checksum` | Name of a `[mint.checksum.<name>]` configuration |
@@ -119,13 +133,13 @@ Without `--strict`, conversions are lenient: floats converted to integers trunca
 | `value`, `const` | scalar or boolean | not allowed |
 | `value`, `const` | string | required, one dimension, type `u8` or `u16` |
 | `value`, `const` | array | required, one dimension |
-| `name` | scalar | not allowed |
-| `name` | string or one-dimensional array | required, `N` |
-| `name` | two-dimensional array | required, `[rows, cols]` |
+| Input or default | scalar | not allowed |
+| Input or default | string or one-dimensional array | required, `N` |
+| Input or default | two-dimensional array | required, `[rows, cols]` |
 
 Literal and const arrays accept numbers and booleans. Use a string value for text stored in a `u8` or `u16` array.
 
-Two-dimensional arrays come only from a data source. A two-dimensional source must have exactly `cols` columns in every row; `size` pads missing rows and `SIZE` rejects them.
+Two-dimensional inputs and defaults must have exactly `cols` columns in every row. For example, `size = [2, 2], default = [[1, 2]]` pads the second row. `SIZE` rejects missing rows.
 
 Strings are stored as their UTF-8 bytes, one byte per element, zero-extended to the element width in ABI byte order; `size` counts elements, not characters. mint adds no terminator: unused elements take the `padding` byte. On C28x use `type = "u16"`, which stores one byte per 16-bit word.
 
