@@ -26,7 +26,10 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    #[command(about = "Build flash blocks from layout files and data sources")]
+    #[command(
+        about = "Build flash blocks from layout files and data sources",
+        after_help = "By default, Mint checks bounds before rounding and requires whole numbers for integers and bitfields. Floating-point and fixed-point values may round."
+    )]
     Build(Args),
     #[command(about = "Generate a C header from layout blocks")]
     Header(HeaderArgs),

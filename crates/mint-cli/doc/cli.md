@@ -21,7 +21,11 @@ mint header layout.toml -o layout.h
 
 `mint build` writes every selected block into one file and rejects blocks whose address ranges overlap. It refuses to overwrite an input file or write two outputs to the same path, and warns when the output extension suggests the other format. Data-source options are described in [sources.md](sources.md) (`mint skill sources`).
 
-`--export-json` writes the values each block used, nested by layout file, block and field path. Scalar and array entries show selected inputs, bitmap entries show the clamped sub-field values, and generated fields show their computed values. Bitmap keys use source names or `reserved_<bit offset>_<bits>` for literals. When a key repeats, the later sub-field uses `bits_<bit offset>_<bits>`, with underscores appended as needed to make it unique.
+`--export-json` writes the values each block used, nested by layout file, block and field path. Numeric scalars, arrays, matrices and bitmap fields show the values after [conversion](layout.md#value-conversion). For example, `1.3` stored as `uq8.8` appears as `1.30078125`, and `3.3` stored as `f32` appears as `3.299999952316284`. Generated fields show their computed values.
+
+Integer fields retain their full precision in the JSON file. A JavaScript reader may round large integers. If a fractional fixed-point value cannot fit exactly in an `f64`, Mint writes it as a decimal string. This can happen when `--lenient` saturates a 64-bit field such as `uq0.64` just below 1.
+
+Bitmap keys use source names or `reserved_<bit offset>_<bits>` for literals. When a key repeats, the later sub-field uses `bits_<bit offset>_<bits>`, with underscores appended as needed to make it unique.
 
 `--stats` prints a build summary table (blocks processed, total allocated/reserved bytes, percentage reserved) and a per-block table listing each block's address range in target units, reserved/allocated octets, percentage reserved, and computed checksums.
 

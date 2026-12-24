@@ -3,6 +3,7 @@
 #[path = "common/mod.rs"]
 mod common;
 
+use mint_core::build::ConversionMode;
 use mint_core::data::{ExcelDataSource, ExcelDataSourceOptions};
 
 #[test]
@@ -37,7 +38,8 @@ absent = { type = "u8", default = 7 }
 "#,
     );
 
-    let bytes = common::build_block(&path, "block", true, Some(&source)).expect("block builds");
+    let bytes = common::build_block(&path, "block", ConversionMode::Strict, Some(&source))
+        .expect("block builds");
 
     let mut expected = vec![
         55, // VarA wins over Debug (60) and Default (50)

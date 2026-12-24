@@ -1,4 +1,4 @@
-use mint_core::build::{BlockSelector, BuildOptions, NamedLayout, PreparedBuild};
+use mint_core::build::{BlockSelector, BuildOptions, ConversionMode, NamedLayout, PreparedBuild};
 use mint_core::data::JsonDataSource;
 use mint_core::inspect::{FieldKind, Source};
 use mint_core::layout::parse_toml_layout;
@@ -48,7 +48,7 @@ schema = { fingerprint = "device", type = "u64" }
         )));
 
     let options = BuildOptions {
-        strict: true,
+        conversion: ConversionMode::Strict,
         capture_values: false,
     };
     let variants = ["User".into(), "Default".into()];

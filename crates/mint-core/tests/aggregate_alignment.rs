@@ -1,4 +1,4 @@
-use mint_core::build::{self, BlockSelector, BuildFromLayoutsRequest, NamedLayout};
+use mint_core::build::{self, BlockSelector, BuildFromLayoutsRequest, ConversionMode, NamedLayout};
 use mint_core::layout;
 use std::path::PathBuf;
 
@@ -36,7 +36,7 @@ fn build_output_for_abi(abi: &str, data: &str) -> Vec<u8> {
         }],
         blocks: vec![BlockSelector::named("aggregate.toml", "block")],
         data_source: None,
-        strict: false,
+        conversion: ConversionMode::Checked,
         capture_values: false,
     })
     .expect("block builds");
@@ -174,7 +174,7 @@ last = { value = 0x55, type = "u8" }
         }],
         blocks: vec![BlockSelector::named("aggregate.toml", "block")],
         data_source: None,
-        strict: false,
+        conversion: ConversionMode::Checked,
         capture_values: false,
     })
     .expect("build succeeds");

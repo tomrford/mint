@@ -400,6 +400,71 @@ value = { value = 2, type = "u8" }
 }
 
 #[test]
+fn build_checks_numeric_ranges_before_rounding() {
+    let layout = common::write_layout_file(
+        "conversion",
+        r#"
+[mint]
+abi = "generic-le"
+[block.header]
+start_address = 0
+length = 64
+[block.data]
+gain = { type = "uq8.8", default = 1.0 }
+count = { type = "u8", default = 0 }
+flags = { type = "u8", bitmap = [{ bits = 2, name = "mode" }, { bits = 6, value = 0 }] }
+"#,
+    );
+    let out = common::unique_out_path("conversion", "hex");
+    let build = |gain: f64, count: f64, mode: f64, flags: &[&str]| {
+        mint_command()
+            .args([
+                "build",
+                &layout,
+                "--json",
+                &format!(r#"{{"Default":{{"gain":{gain},"count":{count},"mode":{mode}}}}}"#),
+                "--variants",
+                "Default",
+                "--out",
+            ])
+            .arg(&out)
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    for (gain, count, mode, field) in [
+        (-0.001, 0., 0., "gain"),
+        (255.997, 0., 0., "gain"),
+        (1., 256., 0., "count"),
+        (1., 0.5, 0., "count"),
+        (1., 0., 4., "flags"),
+        (1., 0., 0.5, "flags"),
+    ] {
+        let result = build(gain, count, mode, &[]);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains(field),
+            "{field}: {error}"
+        );
+    }
+    let strict = build(1.3, 0., 0., &["--strict"]);
+    assert!(!strict.status.success() && String::from_utf8_lossy(&strict.stderr).contains("gain"));
+    assert!(
+        !build(1., 0., 0., &["--strict", "--lenient"])
+            .status
+            .success()
+    );
+    assert!(!out.exists());
+    let result = build(1.3, 300., 2.5, &["--lenient"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(std::fs::read_to_string(out).unwrap().contains("4D01FF02"));
+}
+
+#[test]
 fn explicit_build_invocation_writes_excel_values() {
     let out = common::unique_out_path("build", "hex");
 

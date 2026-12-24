@@ -1,3 +1,5 @@
+use mint_core::build::ConversionMode;
+
 #[path = "common/mod.rs"]
 mod common;
 
@@ -227,7 +229,8 @@ outer.type = { value = 1, type = "u8" }
 outer.value = { value = 2, type = "u8" }
 "#;
     let path = common::write_layout_file("nested-source-names", layout);
-    let bytes = common::build_block(&path, "block", false, None).expect("block builds");
+    let bytes =
+        common::build_block(&path, "block", ConversionMode::Checked, None).expect("block builds");
     assert_eq!(bytes, [1, 2]);
 }
 

@@ -1,3 +1,5 @@
+use mint_core::build::ConversionMode;
+
 #[path = "common/mod.rs"]
 mod common;
 
@@ -27,17 +29,18 @@ fn ref_layout_with_abi(start_address: u32, abi: &str, data_content: &str) -> Str
 
 fn load_and_build(name: &str, toml_str: &str) -> Vec<u8> {
     let path = common::write_layout_file(name, toml_str);
-    common::build_block(&path, "block", false, None).expect("build succeeds")
+    common::build_block(&path, "block", ConversionMode::Checked, None).expect("build succeeds")
 }
 
 fn load_and_build_with_values(name: &str, toml_str: &str) -> (Vec<u8>, serde_json::Value) {
     let path = common::write_layout_file(name, toml_str);
-    common::build_block_with_values(&path, "block").expect("build succeeds")
+    common::build_block_with_values(&path, "block", ConversionMode::Checked)
+        .expect("build succeeds")
 }
 
 fn load_and_fail(name: &str, toml_str: &str) -> String {
     let path = common::write_layout_file(name, toml_str);
-    let err = common::build_block(&path, "block", false, None).unwrap_err();
+    let err = common::build_block(&path, "block", ConversionMode::Checked, None).unwrap_err();
     common::error_chain(&err)
 }
 

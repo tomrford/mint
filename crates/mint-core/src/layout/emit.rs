@@ -8,10 +8,9 @@ use super::resolved::{
     ValidatedLiteral, check_1d_length, check_matrix,
 };
 use super::scalar_type::{IntWidth, ScalarType};
-use super::used_values::{
-    ValueCollector, array_2d_to_json, array_to_json, data_value_to_json, i128_to_json,
-};
+use super::used_values::{ValueCollector, i128_to_json};
 use super::value::{DataValue, InputValue, ValueSource};
+use crate::build::ConversionMode;
 use crate::data::DataSource;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -23,7 +22,7 @@ pub(crate) struct BuildOutput {
 
 struct EmitContext<'a, 'b> {
     endianness: Endianness,
-    strict: bool,
+    conversion: ConversionMode,
     data_source: Option<&'a dyn DataSource>,
     buffer: Vec<u8>,
     checksum_values: Vec<u32>,
@@ -33,7 +32,7 @@ struct EmitContext<'a, 'b> {
 pub(crate) fn emit_block(
     plan: &PlannedBlock<'_>,
     data_source: Option<&dyn DataSource>,
-    strict: bool,
+    conversion: ConversionMode,
     value_sink: &mut ValueCollector,
 ) -> Result<BuildOutput, LayoutError> {
     let total_size = plan.total_size();
@@ -47,7 +46,7 @@ pub(crate) fn emit_block(
 
     let mut ctx = EmitContext {
         endianness: plan.abi.endianness(),
-        strict,
+        conversion,
         data_source,
         buffer,
         checksum_values: Vec::new(),
@@ -85,7 +84,7 @@ impl EmitContext<'_, '_> {
         let mut writer = LeafWriter {
             slot: Slot::new(&mut rest[..leaf.coordinates.size], leaf.scalar_abi),
             endianness: self.endianness,
-            strict: self.strict,
+            conversion: self.conversion,
             data_source: self.data_source,
             value_sink: self.value_sink,
             path,
@@ -153,7 +152,7 @@ impl EmitContext<'_, '_> {
 struct LeafWriter<'a, 'b> {
     slot: Slot<'a>,
     endianness: Endianness,
-    strict: bool,
+    conversion: ConversionMode,
     data_source: Option<&'b dyn DataSource>,
     value_sink: &'a mut ValueCollector,
     path: &'a [&'a str],
@@ -224,12 +223,23 @@ impl LeafWriter<'_, '_> {
                 )),
             },
             (LeafDimensions::TwoD { rows, cols, strict }, InputValue::TwoD(data)) => {
-                self.emit_2d_array(scalar_type, data, rows, cols, strict)
+                check_matrix(data, rows, cols, strict)?;
+                self.emit_2d_array(scalar_type, data)
             }
             _ => Err(LayoutError::InvalidLayout(format!(
                 "Input '{name}' has the wrong dimensions."
             ))),
         }
+        .map_err(|source| {
+            if name == self.path.join(".") {
+                source
+            } else {
+                LayoutError::InInput {
+                    name: name.to_owned(),
+                    source: Box::new(source),
+                }
+            }
+        })
     }
 
     fn emit_bitmap(
@@ -242,7 +252,11 @@ impl LeafWriter<'_, '_> {
         let mut captured = self.value_sink.enabled().then(Map::new);
         for (offset, field) in bitmap_regions(fields) {
             let value = resolve_bitmap_field_value(field, self.data_source)?;
-            let clamped = clamp_bitfield_value(&value, field.bits, signed, self.strict)?;
+            let clamped = clamp_bitfield_value(&value, field.bits, signed, self.conversion)
+                .map_err(|source| LayoutError::InInput {
+                    name: bitmap_field_key(field, offset),
+                    source: Box::new(source),
+                })?;
 
             let mask = (1u128 << field.bits) - 1;
             let pattern = (clamped as u128) & mask;
@@ -287,10 +301,11 @@ impl LeafWriter<'_, '_> {
         scalar_type: ScalarType,
         value: &DataValue,
     ) -> Result<(), LayoutError> {
-        let encoded = encode_scalar(value, scalar_type, self.endianness, self.strict)?;
+        let (encoded, applied) =
+            encode_scalar(value, scalar_type, self.endianness, self.conversion)?;
         self.slot.write_scalar(encoded);
         self.value_sink
-            .record_value(self.path, || data_value_to_json(value))
+            .record_value(self.path, || applied.into_json())
     }
 
     fn emit_1d_array(
@@ -298,12 +313,37 @@ impl LeafWriter<'_, '_> {
         scalar_type: ScalarType,
         values: &[DataValue],
     ) -> Result<(), LayoutError> {
-        for (index, value) in values.iter().enumerate() {
-            let encoded = encode_scalar(value, scalar_type, self.endianness, self.strict)?;
-            self.slot.write_element(index, encoded);
-        }
+        let row = self.emit_row(scalar_type, values, None)?;
         self.value_sink
-            .record_value(self.path, || array_to_json(values))
+            .record_value(self.path, || Ok(Value::Array(row)))
+    }
+
+    fn emit_row(
+        &mut self,
+        scalar_type: ScalarType,
+        values: &[DataValue],
+        row: Option<usize>,
+    ) -> Result<Vec<Value>, LayoutError> {
+        let capture = self.value_sink.enabled();
+        let mut applied = Vec::with_capacity(if capture { values.len() } else { 0 });
+        let offset = row.unwrap_or(0) * values.len();
+        for (index, value) in values.iter().enumerate() {
+            let (encoded, stored) =
+                encode_scalar(value, scalar_type, self.endianness, self.conversion).map_err(
+                    |source| LayoutError::InElement {
+                        index: match row {
+                            Some(row) => format!("[{row}][{index}]"),
+                            None => format!("[{index}]"),
+                        },
+                        source: Box::new(source),
+                    },
+                )?;
+            self.slot.write_element(offset + index, encoded);
+            if capture {
+                applied.push(stored.into_json()?);
+            }
+        }
+        Ok(applied)
     }
 
     fn emit_string(&mut self, text: &str, width: StringWidth) -> Result<(), LayoutError> {
@@ -332,17 +372,16 @@ impl LeafWriter<'_, '_> {
         &mut self,
         scalar_type: ScalarType,
         data: &[Vec<DataValue>],
-        rows: usize,
-        cols: usize,
-        strict_size: bool,
     ) -> Result<(), LayoutError> {
-        check_matrix(data, rows, cols, strict_size)?;
-        for (index, value) in data.iter().flatten().enumerate() {
-            let encoded = encode_scalar(value, scalar_type, self.endianness, self.strict)?;
-            self.slot.write_element(index, encoded);
+        let mut applied = Vec::new();
+        for (index, values) in data.iter().enumerate() {
+            let row = self.emit_row(scalar_type, values, Some(index))?;
+            if self.value_sink.enabled() {
+                applied.push(Value::Array(row));
+            }
         }
         self.value_sink
-            .record_value(self.path, || array_2d_to_json(data))
+            .record_value(self.path, || Ok(Value::Array(applied)))
     }
 }
 

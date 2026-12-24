@@ -1,3 +1,4 @@
+use mint_core::build::ConversionMode;
 use mint_core::data::{DataSource, JsonDataSource};
 use mint_core::error::MintError;
 
@@ -6,7 +7,7 @@ mod common;
 
 fn build_inline(
     data: &str,
-    strict: bool,
+    conversion: ConversionMode,
     data_source: Option<&dyn DataSource>,
 ) -> Result<Vec<u8>, MintError> {
     let layout = common::write_layout_file(
@@ -26,11 +27,11 @@ padding = 0x00
 "#
         ),
     );
-    common::build_block(layout, "block", strict, data_source)
+    common::build_block(layout, "block", conversion, data_source)
 }
 
 #[test]
-fn non_strict_conversions_saturate() {
+fn lenient_conversions_saturate() {
     let bytes = build_inline(
         r#"
 overflow.u8_high = { value = 256, type = "u8" }
@@ -42,10 +43,10 @@ overflow.u8_float_high = { value = 300.0, type = "u8" }
 overflow.f32_high = { value = 1e39, type = "f32" }
 overflow.f32_low = { value = -1e39, type = "f32" }
 "#,
-        false,
+        ConversionMode::Lenient,
         None,
     )
-    .expect("non-strict converts");
+    .expect("lenient converts");
 
     let mut expected = vec![0xff, 0x00, 0x7f, 0x80, 0x01, 0xff, 0x00, 0x00];
     expected.extend_from_slice(&f32::MAX.to_le_bytes());
@@ -53,7 +54,7 @@ overflow.f32_low = { value = -1e39, type = "f32" }
     assert_eq!(
         &bytes[..16],
         expected.as_slice(),
-        "non-strict integer and f32 conversions should saturate, while floats to ints truncate"
+        "lenient integer and f32 conversions should saturate, while floats to ints truncate"
     );
 }
 
@@ -85,7 +86,7 @@ fn strict_conversions_reject_lossy_inline_values() {
             "out of range for i64",
         ),
     ] {
-        let error = build_inline(entry, true, None)
+        let error = build_inline(entry, ConversionMode::Strict, None)
             .expect_err("strict mode should reject a lossy inline conversion");
         let message = common::error_chain(&error);
         assert!(message.contains(expected_error), "{entry}: {message}");
@@ -101,7 +102,7 @@ fn strict_conversions_reject_lossy_u64_json_value() {
 
     let error = build_inline(
         r#"bad = { name = "Value", type = "f64" }"#,
-        true,
+        ConversionMode::Strict,
         Some(&data_source),
     )
     .expect_err("strict mode should reject a lossy u64 to f64 conversion");
@@ -122,7 +123,7 @@ bools.true_flag = { value = true, type = "u8" }
 bools.false_flag = { value = false, type = "u8" }
 bools.array_flags = { value = [true, false, true], type = "u8", size = 3 }
 "#,
-        true,
+        ConversionMode::Strict,
         None,
     )
     .expect("exact strict conversions and bool literals convert");
@@ -136,7 +137,7 @@ bools.array_flags = { value = [true, false, true], type = "u8", size = 3 }
 }
 
 #[test]
-fn non_finite_inputs_are_rejected_with_or_without_strict() {
+fn non_finite_inputs_are_rejected_in_all_modes() {
     for value in ["nan", "inf", "-inf"] {
         let entries = ["u8", "f32", "f64", "uq8.8"]
             .map(|scalar| format!(r#"bad = {{ value = {value}, type = "{scalar}" }}"#))
@@ -145,15 +146,107 @@ fn non_finite_inputs_are_rejected_with_or_without_strict() {
                 r#"bad = {{ type = "u8", bitmap = [{{ bits = 8, value = {value} }}] }}"#
             )]);
         for entry in entries {
-            for strict in [false, true] {
-                let error = build_inline(&entry, strict, None)
+            for conversion in [
+                ConversionMode::Checked,
+                ConversionMode::Lenient,
+                ConversionMode::Strict,
+            ] {
+                let error = build_inline(&entry, conversion, None)
                     .expect_err("non-finite input should be rejected");
                 let message = common::error_chain(&error);
                 assert!(
                     message.contains("cannot encode non-finite"),
-                    "{entry} strict={strict}: {message}"
+                    "{entry} {conversion:?}: {message}"
                 );
             }
         }
     }
+}
+
+#[test]
+fn checked_rejects_f32_overflow_even_when_the_cast_would_round_down() {
+    let beyond = f64::from(f32::MAX).next_up();
+    let entry = format!(r#"gain = {{ type = "f32", value = {beyond:e} }}"#);
+    let error = build_inline(&entry, ConversionMode::Checked, None).unwrap_err();
+    assert!(common::error_chain(&error).contains("out of range for f32"));
+}
+
+#[test]
+fn strict_accepts_json_round_tripped_from_a_browser_float32() {
+    let source = JsonDataSource::from_str(
+        r#"{"Default":{"gain":0.029999999329447746}}"#,
+        &["Default".to_owned()],
+    )
+    .unwrap();
+    let bytes = build_inline(r#"gain = "f32""#, ConversionMode::Strict, Some(&source)).unwrap();
+    assert_eq!(bytes, 0.03_f32.to_le_bytes());
+}
+
+#[test]
+fn captured_values_follow_the_encoded_scalars_arrays_and_matrices() {
+    use mint_core::build::{self, BlockSelector, BuildRequest};
+    let path = common::write_layout_file(
+        "applied",
+        r#"
+[mint]
+abi = "generic-le"
+[block.header]
+start_address = 0
+length = 64
+[block.data]
+gain = { type = "f32", default = 3.3 }
+samples = { type = "f32", value = [16777217, 1], size = 2 }
+grid = { type = "uq8.8", size = [1, 2] }
+"#,
+    );
+    let source = JsonDataSource::from_str(
+        r#"{"Default":{"grid":[[1.3,0.5]]}}"#,
+        &["Default".to_owned()],
+    )
+    .unwrap();
+    let artifact = build::build(BuildRequest {
+        blocks: vec![BlockSelector::all(&path)],
+        data_source: Some(&source),
+        conversion: ConversionMode::Checked,
+        capture_values: true,
+    })
+    .unwrap();
+    assert_eq!(
+        artifact.ranges[0].bytestream,
+        [
+            0x33, 0x33, 0x53, 0x40, 0, 0, 0x80, 0x4b, 0, 0, 0x80, 0x3f, 0x4d, 1, 0x80, 0
+        ]
+    );
+    assert_eq!(
+        artifact.used_values.unwrap()[&path]["block"],
+        serde_json::json!({
+            "gain": f64::from(3.3_f32), "samples": [16777216.0, 1.0], "grid": [[1.30078125, 0.5]]
+        })
+    );
+}
+
+#[test]
+fn lenient_capture_reports_saturation_and_truncation() {
+    let layout = common::write_layout_file(
+        "clamped",
+        r#"
+[mint]
+abi = "generic-le"
+[block.header]
+start_address = 0
+length = 64
+[block.data]
+counts = { type = "u8", value = [300, 1.5], size = 2 }
+limit = { type = "uq64.0", value = 1e30 }
+ratio = { type = "uq0.64", value = 1.0 }
+"#,
+    );
+    let (_, values) =
+        common::build_block_with_values(&layout, "block", ConversionMode::Lenient).unwrap();
+    assert_eq!(values["counts"], serde_json::json!([255, 1]));
+    assert_eq!(values["limit"], u64::MAX);
+    assert_eq!(
+        values["ratio"],
+        "0.9999999999999999999457898913757247782996273599565029144287109375"
+    );
 }

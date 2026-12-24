@@ -103,7 +103,7 @@ pub fn build(args: &Args) -> Result<(), MintError> {
     )?;
     let artifact = build::build_with_data_source(
         &args.layout.blocks,
-        args.layout.strict,
+        args.layout.conversion(),
         args.output.export_json.is_some(),
         load_data,
     )?;

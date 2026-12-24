@@ -86,11 +86,24 @@ impl BuildStats {
     }
 }
 
+/// Numeric conversion policy, applied after parsing inputs and layout values.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConversionMode {
+    /// Saturate out-of-range values and truncate fractional integer inputs.
+    Lenient,
+    /// Check bounds before rounding and require whole numbers for integer
+    /// and bitfield storage. Allow floating-point and fixed-point rounding.
+    #[default]
+    Checked,
+    /// Require exact representation of the parsed numeric value.
+    Strict,
+}
+
 #[derive(Clone)]
 pub struct BuildRequest<'a> {
     pub blocks: Vec<BlockSelector>,
     pub data_source: Option<&'a dyn DataSource>,
-    pub strict: bool,
+    pub conversion: ConversionMode,
     pub capture_values: bool,
 }
 
@@ -98,7 +111,7 @@ pub struct BuildFromLayoutsRequest<'a> {
     pub layouts: Vec<NamedLayout>,
     pub blocks: Vec<BlockSelector>,
     pub data_source: Option<&'a dyn DataSource>,
-    pub strict: bool,
+    pub conversion: ConversionMode,
     pub capture_values: bool,
 }
 
@@ -106,6 +119,8 @@ pub struct BuildFromLayoutsRequest<'a> {
 pub struct BuildArtifact {
     pub ranges: Vec<DataRange>,
     pub stats: BuildStats,
+    /// Values applied after numeric conversion, by layout, block and field path.
+    /// Fractional fixed-point values that exceed f64 precision are decimal strings.
     pub used_values: Option<serde_json::Value>,
 }
 
@@ -125,7 +140,7 @@ struct BlockBuildResult {
 pub fn build(request: BuildRequest<'_>) -> Result<BuildArtifact, MintError> {
     build_from_files(
         &request.blocks,
-        request.strict,
+        request.conversion,
         request.capture_values,
         || Ok(request.data_source),
     )
@@ -134,16 +149,16 @@ pub fn build(request: BuildRequest<'_>) -> Result<BuildArtifact, MintError> {
 /// Build selected blocks, loading the data source after their static validation.
 pub fn build_with_data_source(
     blocks: &[BlockSelector],
-    strict: bool,
+    conversion: ConversionMode,
     capture_values: bool,
     load_data_source: impl FnOnce() -> Result<Option<Box<dyn DataSource>>, DataError>,
 ) -> Result<BuildArtifact, MintError> {
-    build_from_files(blocks, strict, capture_values, load_data_source)
+    build_from_files(blocks, conversion, capture_values, load_data_source)
 }
 
 fn build_from_files<'a, S: Deref<Target = dyn DataSource + 'a>>(
     blocks: &[BlockSelector],
-    strict: bool,
+    conversion: ConversionMode,
     capture_values: bool,
     load_data_source: impl FnOnce() -> Result<Option<S>, DataError>,
 ) -> Result<BuildArtifact, MintError> {
@@ -153,7 +168,7 @@ fn build_from_files<'a, S: Deref<Target = dyn DataSource + 'a>>(
     prepared.build(
         source.as_deref(),
         BuildOptions {
-            strict,
+            conversion,
             capture_values,
         },
     )
@@ -165,7 +180,7 @@ pub fn build_from_layouts(
     PreparedBuild::new(&request.layouts, &request.blocks)?.build(
         request.data_source,
         BuildOptions {
-            strict: request.strict,
+            conversion: request.conversion,
             capture_values: request.capture_values,
         },
     )
@@ -173,8 +188,7 @@ pub fn build_from_layouts(
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BuildOptions {
-    /// Reject clamping, truncation and inexact floating-point conversions.
-    pub strict: bool,
+    pub conversion: ConversionMode,
     /// Include the used-values report in the returned artifact.
     pub capture_values: bool,
 }
@@ -265,7 +279,8 @@ fn build_single_bytestream(
         let block = job.plan.block;
         let mut collector = ValueCollector::new(options.capture_values);
 
-        let build_output = emit::emit_block(job.plan, data_source, options.strict, &mut collector)?;
+        let build_output =
+            emit::emit_block(job.plan, data_source, options.conversion, &mut collector)?;
 
         // Preparation validates the allocation and emission writes the planned size.
         let data_range =

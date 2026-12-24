@@ -35,7 +35,7 @@ pub struct OutputArgs {
     #[arg(
         long,
         value_name = "FILE",
-        help = "Write the values each block used as JSON, keyed by layout file then block"
+        help = "Write the applied values after conversion as JSON, keyed by layout file then block"
     )]
     pub export_json: Option<PathBuf>,
 

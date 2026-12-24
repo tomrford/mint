@@ -1,4 +1,4 @@
-use mint_core::build::BlockSelector;
+use mint_core::build::{BlockSelector, ConversionMode};
 use mint_core::data::JsonDataSource;
 
 #[path = "common/mod.rs"]
@@ -24,7 +24,7 @@ value = {{ value = "", type = "u8", size = {size} }}
         ),
     );
 
-    let error = common::build_block(&layout, "block", false, None)
+    let error = common::build_block(&layout, "block", ConversionMode::Checked, None)
         .expect_err("oversized materialized block should be rejected before allocation");
     let chain = common::error_chain(&error);
     assert!(
@@ -50,7 +50,7 @@ values = { value = [], type = "u8", size = 0 }
 "#,
     );
 
-    let error = common::build_block(&layout, "block", false, None)
+    let error = common::build_block(&layout, "block", ConversionMode::Checked, None)
         .expect_err("zero-extent arrays are invalid layouts");
     let chain = common::error_chain(&error);
     assert!(
@@ -88,7 +88,7 @@ fn static_validation_is_consistent_across_build_header_and_fingerprint() {
     let outcomes = |name: &str, layout: &str| {
         let path = common::write_layout_file(name, layout);
         [
-            common::build_block(&path, "block", false, None)
+            common::build_block(&path, "block", ConversionMode::Checked, None)
                 .map(drop)
                 .map_err(|error| common::error_chain(&error)),
             mint_core::header::generate(&[BlockSelector::all(&path)])
@@ -316,13 +316,13 @@ values = {{ value = [{values}], type = "u16", SIZE = 5 }}
     };
 
     let exact = write_layout("uppercase_size_exact", "1, 2, 3, 4, 5");
-    let bytes = common::build_block(&exact, "block", false, None)
+    let bytes = common::build_block(&exact, "block", ConversionMode::Checked, None)
         .expect("SIZE should accept an exact array length");
     assert_eq!(&bytes[..10], &[1, 0, 2, 0, 3, 0, 4, 0, 5, 0]);
 
     let underfilled = write_layout("uppercase_size_underfilled", "1, 2, 3");
 
-    let error = common::build_block(&underfilled, "block", false, None)
+    let error = common::build_block(&underfilled, "block", ConversionMode::Checked, None)
         .expect_err("SIZE should reject underfilled array");
     let chain = common::error_chain(&error);
     assert!(
@@ -354,7 +354,7 @@ matrix = { name = "CalibrationMatrix", type = "i16", SIZE = [5, 3] }
     )
     .expect("matrix loads");
 
-    let error = common::build_block(&path, "block", false, Some(&ds))
+    let error = common::build_block(&path, "block", ConversionMode::Checked, Some(&ds))
         .expect_err("SIZE should reject underfilled 2D array");
     let chain = common::error_chain(&error);
     assert!(

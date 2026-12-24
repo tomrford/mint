@@ -1,3 +1,5 @@
+use mint_core::build::ConversionMode;
+
 #[path = "common/mod.rs"]
 mod common;
 
@@ -39,7 +41,8 @@ len = { const = "block.length", type = "u32" }
 "#,
     );
     let path = common::write_layout_file("const_shapes", &toml);
-    let bytes = common::build_block(&path, "block", false, None).expect("build succeeds");
+    let bytes =
+        common::build_block(&path, "block", ConversionMode::Checked, None).expect("build succeeds");
 
     let mut expected = Vec::new();
     expected.extend(0xDEADBEEFu32.to_le_bytes());
@@ -64,7 +67,7 @@ len = { const = "block.length", type = "u32" }
             }],
             blocks: vec![mint_core::build::BlockSelector::all("edited_consts")],
             data_source: None,
-            strict: false,
+            conversion: ConversionMode::Checked,
             capture_values: false,
         })
         .expect("edited layout builds");
@@ -85,7 +88,7 @@ field = { const = "missing", type = "u32" }
 "#,
         ),
     );
-    let err = common::build_block(&path, "block", false, None).unwrap_err();
+    let err = common::build_block(&path, "block", ConversionMode::Checked, None).unwrap_err();
     let message = common::error_chain(&err);
 
     assert!(message.contains("Const 'missing' not found"), "{message}");

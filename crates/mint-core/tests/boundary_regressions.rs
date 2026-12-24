@@ -1,4 +1,6 @@
-use mint_core::build::{self, BlockSelector, BuildArtifact, BuildFromLayoutsRequest, NamedLayout};
+use mint_core::build::{
+    self, BlockSelector, BuildArtifact, BuildFromLayoutsRequest, ConversionMode, NamedLayout,
+};
 #[cfg(feature = "excel")]
 use mint_core::data::{DataSource, ExcelDataSource, ExcelDataSourceOptions};
 use mint_core::layout;
@@ -68,7 +70,7 @@ value = {{ value = 2, type = "u16" }}
             }],
             blocks: vec![BlockSelector::all("ranges.toml")],
             data_source: None,
-            strict: false,
+            conversion: ConversionMode::Checked,
             capture_values: false,
         });
         if overlaps {
@@ -132,7 +134,7 @@ checksum_two = {{ checksum = "crc32", type = "u32" }}
                 }],
                 blocks: vec![BlockSelector::named("checksums.toml", "block")],
                 data_source: None,
-                strict: false,
+                conversion: ConversionMode::Checked,
                 capture_values: capture,
             })
             .expect("block builds");
@@ -190,7 +192,7 @@ crc = { checksum = "mpeg2", type = "u32" }
         }],
         blocks: vec![BlockSelector::named("mpeg2.toml", "block")],
         data_source: None,
-        strict: true,
+        conversion: ConversionMode::Strict,
         capture_values: false,
     })
     .expect("block builds");
@@ -226,7 +228,7 @@ word = {{ value = 0x{value:X}, type = "u32" }}
             }],
             blocks: vec![BlockSelector::named("output.toml", "block")],
             data_source: None,
-            strict: true,
+            conversion: ConversionMode::Strict,
             capture_values: false,
         })
         .expect("block builds")
@@ -358,7 +360,7 @@ second = { name = "GoodArr", type = "u8", size = 2 }
         }],
         blocks: vec![BlockSelector::all("lazy.toml")],
         data_source: Some(&source),
-        strict: true,
+        conversion: ConversionMode::Strict,
         capture_values: false,
     })
     .expect("building only referenced sheets should succeed");

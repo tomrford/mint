@@ -2,6 +2,7 @@ use super::abi::{EncodedScalar, EndianBytes, Endianness};
 use super::error::LayoutError;
 use super::scalar_type::{FixedPointType, IntWidth, ScalarType, bit_bounds};
 use super::value::DataValue;
+use crate::build::ConversionMode;
 use std::fmt;
 
 macro_rules! impl_saturating_unsigned_try_from_data_value {
@@ -92,10 +93,6 @@ impl_float_try_from_data_value!(f32, |val| if val.is_finite() {
 });
 impl_float_try_from_data_value!(f64, |val| *val);
 
-pub(crate) trait TryFromStrict<T>: Sized {
-    fn try_from_strict(value: T) -> Result<Self, LayoutError>;
-}
-
 macro_rules! err {
     ($msg:expr) => {
         LayoutError::DataValueExportFailed($msg.to_owned())
@@ -111,173 +108,53 @@ fn require_finite(value: &DataValue) -> Result<(), LayoutError> {
     Ok(())
 }
 
-fn finite_integral_f64(value: f64) -> Result<f64, LayoutError> {
-    if !value.is_finite() {
-        return Err(err!(
-            "non-finite float cannot convert to integer in strict mode"
-        ));
+fn integer_input(value: &DataValue, mode: ConversionMode) -> Result<i128, LayoutError> {
+    if mode != ConversionMode::Lenient
+        && let DataValue::F64(v) = value
+        && v.fract() != 0.0
+    {
+        return Err(err!(format!(
+            "float to integer conversion not allowed unless value is an exact integer (got {v})"
+        )));
     }
-    if value.fract() != 0.0 {
-        return Err(err!(
-            "float to integer conversion not allowed unless value is an exact integer"
-        ));
-    }
-    Ok(value)
+    // Even a saturated f64 -> i128 cast is outside every supported storage width.
+    i128::try_from(value)
 }
 
-fn strict_f64_to_i128(value: f64) -> Result<i128, LayoutError> {
-    let value = finite_integral_f64(value)?;
-    if value < (i128::MIN as f64) || value >= -(i128::MIN as f64) {
-        return Err(err!(format!("float value {} out of range for i128", value)));
-    }
-
-    Ok(value as i128)
-}
-
-fn strict_integer_to_float<T>(
-    value: T,
-    to_f64: impl FnOnce(T) -> f64,
-    expected: i128,
-) -> Result<f64, LayoutError> {
-    let out = to_f64(value);
-    if !out.is_finite() {
-        return Err(err!("integer to float produced non-finite value"));
-    }
-
-    if strict_f64_to_i128(out)? == expected {
-        Ok(out)
-    } else {
-        Err(err!(
-            "lossy integer to float conversion not allowed in strict mode"
-        ))
-    }
-}
-
-macro_rules! impl_try_from_strict_unsigned {
-    ($($t:ty),* $(,)?) => {$(
-        impl TryFromStrict<&DataValue> for $t {
-            fn try_from_strict(value: &DataValue) -> Result<Self, LayoutError> {
-                match value {
-                    DataValue::U64(v) => <Self as TryFrom<u64>>::try_from(*v)
-                        .map_err(|_| err!(format!("u64 value {} out of range for {}", v, stringify!($t)))),
-                    DataValue::I64(v) => {
-                        if *v < 0 { return Err(err!("negative integer cannot convert to unsigned in strict mode")); }
-                        <Self as TryFrom<u64>>::try_from(*v as u64)
-                            .map_err(|_| err!(format!("i64 value {} out of range for {}", v, stringify!($t))))
-                    }
-                    DataValue::F64(v) => {
-                        let raw = strict_f64_to_i128(*v)?;
-                        if raw < 0 || raw > i128::from(<$t>::MAX) {
-                            return Err(err!(format!("float value {} out of range for {}", v, stringify!($t))));
-                        }
-                        Ok(raw as $t)
-                    }
-                    DataValue::Bool(b) => {
-                        let n: u8 = if *b { 1 } else { 0 };
-                        Ok(n as $t)
-                    }
-                    DataValue::Str(_) => Err(err!("Cannot convert string to scalar type.")),
-                }
-            }
+fn check_exact_float(value: &DataValue, stored: f64) -> Result<(), LayoutError> {
+    // Compare integers in a wider integer type. Converting the input to f64
+    // first would lose the low bits, and casting back to u64 can saturate.
+    let exact = match value {
+        DataValue::U64(v) => stored as i128 == i128::from(*v),
+        DataValue::I64(v) => stored as i128 == i128::from(*v),
+        DataValue::F64(v) if *v != stored => {
+            return Err(err!(format!(
+                "lossy float conversion to f32 not allowed in strict mode ({v} would become {stored})"
+            )));
         }
-    )*};
-}
-
-macro_rules! impl_try_from_strict_signed {
-    ($($t:ty),* $(,)?) => {$(
-        impl TryFromStrict<&DataValue> for $t {
-            fn try_from_strict(value: &DataValue) -> Result<Self, LayoutError> {
-                match value {
-                    DataValue::U64(v) => {
-                        <Self as TryFrom<i128>>::try_from(*v as i128)
-                            .map_err(|_| err!(format!("u64 value {} out of range for {}", v, stringify!($t))))
-                    }
-                    DataValue::I64(v) => <Self as TryFrom<i64>>::try_from(*v)
-                        .map_err(|_| err!(format!("i64 value {} out of range for {}", v, stringify!($t)))),
-                    DataValue::F64(v) => {
-                        let raw = strict_f64_to_i128(*v)?;
-                        if raw < i128::from(<$t>::MIN) || raw > i128::from(<$t>::MAX) {
-                            return Err(err!(format!("float value {} out of range for {}", v, stringify!($t))));
-                        }
-                        Ok(raw as $t)
-                    }
-                    DataValue::Bool(b) => {
-                        let n: u8 = if *b { 1 } else { 0 };
-                        Ok(n as $t)
-                    }
-                    DataValue::Str(_) => Err(err!("Cannot convert string to scalar type.")),
-                }
-            }
-        }
-    )*};
-}
-
-impl_try_from_strict_unsigned!(u8, u16, u32, u64);
-impl_try_from_strict_signed!(i8, i16, i32, i64, i128);
-
-impl TryFromStrict<&DataValue> for f32 {
-    fn try_from_strict(value: &DataValue) -> Result<Self, LayoutError> {
-        match value {
-            DataValue::F64(v) => {
-                if !v.is_finite() {
-                    return Err(err!("non-finite float not allowed in strict mode"));
-                }
-                let out = *v as f32;
-                if !out.is_finite() {
-                    return Err(err!(format!("float value {v} out of range for f32")));
-                }
-                if out as f64 != *v {
-                    return Err(err!(
-                        "lossy float conversion to f32 not allowed in strict mode"
-                    ));
-                }
-                Ok(out)
-            }
-            DataValue::U64(v) => {
-                strict_integer_to_float(*v, |v| v as f32 as f64, i128::from(*v)).map(|v| v as f32)
-            }
-            DataValue::I64(v) => {
-                strict_integer_to_float(*v, |v| v as f32 as f64, i128::from(*v)).map(|v| v as f32)
-            }
-            DataValue::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
-            DataValue::Str(_) => Err(err!("Cannot convert string to scalar type.")),
-        }
+        _ => true,
+    };
+    if !exact {
+        return Err(err!(format!(
+            "lossy integer to float conversion not allowed in strict mode ({} would become {stored})",
+            data_value_display(value)
+        )));
     }
-}
-
-impl TryFromStrict<&DataValue> for f64 {
-    fn try_from_strict(value: &DataValue) -> Result<Self, LayoutError> {
-        match value {
-            DataValue::F64(v) => {
-                if !v.is_finite() {
-                    return Err(err!("non-finite float not allowed in strict mode"));
-                }
-                Ok(*v)
-            }
-            DataValue::U64(v) => strict_integer_to_float(*v, |v| v as f64, i128::from(*v)),
-            DataValue::I64(v) => strict_integer_to_float(*v, |v| v as f64, i128::from(*v)),
-            DataValue::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
-            DataValue::Str(_) => Err(err!("Cannot convert string to scalar type.")),
-        }
-    }
+    Ok(())
 }
 
 pub(crate) fn clamp_bitfield_value(
     value: &DataValue,
     bits: usize,
     signed: bool,
-    strict: bool,
+    mode: ConversionMode,
 ) -> Result<i128, LayoutError> {
     require_finite(value)?;
-    let raw: i128 = if strict {
-        i128::try_from_strict(value)?
-    } else {
-        i128::try_from(value)?
-    };
+    let raw = integer_input(value, mode)?;
 
     let (min, max) = bit_bounds(bits, signed);
 
-    if strict && (raw < min || raw > max) {
+    if mode != ConversionMode::Lenient && (raw < min || raw > max) {
         return Err(LayoutError::BitfieldOutOfRange {
             value: raw,
             bits,
@@ -313,110 +190,36 @@ fn fixed_point_overflow_error(
     ))
 }
 
-fn encode_fixed_point_bytes(
-    value: &DataValue,
-    fixed: FixedPointType,
-    endianness: Endianness,
-    strict: bool,
-) -> Result<EncodedScalar, LayoutError> {
-    let encoded = encode_fixed_point_value(value, fixed, strict)?;
-    encode_integer_bytes(encoded, fixed, endianness)
-}
-
 fn encode_fixed_point_value(
     value: &DataValue,
     fixed: FixedPointType,
-    strict: bool,
+    mode: ConversionMode,
 ) -> Result<i128, LayoutError> {
     let (min, max) = fixed.encoded_bounds();
     let scale = 1i128 << fixed.fractional_bits;
-
-    let encoded = match value {
-        DataValue::Bool(raw) => clamp_fixed_point_integer(
-            if *raw { 1 } else { 0 },
-            scale,
-            min,
-            max,
-            fixed,
-            value,
-            strict,
-        )?,
-        DataValue::U64(raw) => {
-            clamp_fixed_point_integer(i128::from(*raw), scale, min, max, fixed, value, strict)?
+    let raw = if let DataValue::F64(input) = value {
+        let scaled = input * scale as f64;
+        // Compare before rounding, keeping the endpoints as integers. For
+        // example, u64::MAX as f64 would admit an extra value at 2^64.
+        if mode != ConversionMode::Lenient
+            && ((scaled.floor() as i128) < min || scaled.ceil() as i128 > max)
+        {
+            return Err(fixed_point_overflow_error(fixed, value, scaled));
         }
-        DataValue::I64(raw) => {
-            clamp_fixed_point_integer(i128::from(*raw), scale, min, max, fixed, value, strict)?
+        if mode == ConversionMode::Strict && scaled.fract() != 0.0 {
+            return Err(err!(format!(
+                "value {input} cannot be represented exactly as {fixed}"
+            )));
         }
-        DataValue::F64(raw) => clamp_fixed_point_float(*raw, min, max, fixed, strict, value)?,
-        DataValue::Str(_) => {
-            return Err(LayoutError::DataValueExportFailed(
-                "Cannot convert string to scalar type.".to_owned(),
-            ));
+        scaled.round_ties_even() as i128
+    } else {
+        let scaled = i128::try_from(value)?.saturating_mul(scale);
+        if mode != ConversionMode::Lenient && !(min..=max).contains(&scaled) {
+            return Err(fixed_point_overflow_error(fixed, value, scaled));
         }
+        scaled
     };
-
-    Ok(encoded)
-}
-
-fn clamp_fixed_point_integer(
-    raw: i128,
-    scale: i128,
-    min: i128,
-    max: i128,
-    fixed: FixedPointType,
-    original: &DataValue,
-    strict: bool,
-) -> Result<i128, LayoutError> {
-    let Some(scaled) = raw.checked_mul(scale) else {
-        if strict {
-            return Err(fixed_point_overflow_error(
-                fixed,
-                original,
-                "integer scaling overflow",
-            ));
-        }
-        return Ok(if raw.is_negative() { min } else { max });
-    };
-
-    if strict && (scaled < min || scaled > max) {
-        return Err(fixed_point_overflow_error(fixed, original, scaled));
-    }
-
-    Ok(scaled.clamp(min, max))
-}
-
-fn clamp_fixed_point_float(
-    raw: f64,
-    min: i128,
-    max: i128,
-    fixed: FixedPointType,
-    strict: bool,
-    original: &DataValue,
-) -> Result<i128, LayoutError> {
-    let scaled = raw * (2f64).powi(i32::from(fixed.fractional_bits));
-    if !scaled.is_finite() {
-        if strict {
-            return Err(fixed_point_overflow_error(fixed, original, scaled));
-        }
-        return Ok(if scaled.is_sign_negative() { min } else { max });
-    }
-
-    let rounded = scaled.round_ties_even();
-    let rounded_int = rounded as i128;
-    if rounded_int < min {
-        if strict {
-            return Err(fixed_point_overflow_error(fixed, original, rounded));
-        }
-        return Ok(min);
-    }
-    if rounded_int > max {
-        if strict {
-            return Err(fixed_point_overflow_error(fixed, original, rounded));
-        }
-        return Ok(max);
-    }
-
-    Ok(rounded_int)
+    Ok(raw.clamp(min, max))
 }
 
 fn encode_integer_bytes(
@@ -450,35 +253,77 @@ fn encode_integer_bytes(
     }
 }
 
-pub(crate) fn encode_scalar(
+pub(super) enum AppliedValue {
+    Integer(i128),
+    Float(f64),
+    Fixed { raw: i128, fractional_bits: u8 },
+}
+
+pub(super) fn encode_scalar(
     value: &DataValue,
     scalar_type: ScalarType,
     endianness: Endianness,
-    strict: bool,
-) -> Result<EncodedScalar, LayoutError> {
+    mode: ConversionMode,
+) -> Result<(EncodedScalar, AppliedValue), LayoutError> {
     require_finite(value)?;
-    macro_rules! to_bytes {
+    macro_rules! integer {
         ($t:ty) => {{
-            let val: $t = if strict {
-                <$t as TryFromStrict<&DataValue>>::try_from_strict(value)?
-            } else {
-                <$t as TryFrom<&DataValue>>::try_from(value)?
-            };
-            Ok(val.to_endian_bytes(endianness))
+            let raw = integer_input(value, mode)?;
+            let stored = raw.clamp(i128::from(<$t>::MIN), i128::from(<$t>::MAX));
+            if mode != ConversionMode::Lenient && raw != stored {
+                return Err(err!(format!(
+                    "value {} out of range for {}",
+                    data_value_display(value),
+                    stringify!($t)
+                )));
+            }
+            Ok((
+                (stored as $t).to_endian_bytes(endianness),
+                AppliedValue::Integer(stored),
+            ))
+        }};
+    }
+    macro_rules! float {
+        ($t:ty) => {{
+            let stored = <$t>::try_from(value)?;
+            if mode == ConversionMode::Strict {
+                check_exact_float(value, f64::from(stored))?;
+            }
+            Ok((
+                stored.to_endian_bytes(endianness),
+                AppliedValue::Float(f64::from(stored)),
+            ))
         }};
     }
 
     match scalar_type {
-        ScalarType::U8 => to_bytes!(u8),
-        ScalarType::I8 => to_bytes!(i8),
-        ScalarType::U16 => to_bytes!(u16),
-        ScalarType::I16 => to_bytes!(i16),
-        ScalarType::U32 => to_bytes!(u32),
-        ScalarType::I32 => to_bytes!(i32),
-        ScalarType::U64 => to_bytes!(u64),
-        ScalarType::I64 => to_bytes!(i64),
-        ScalarType::F32 => to_bytes!(f32),
-        ScalarType::F64 => to_bytes!(f64),
-        ScalarType::Fixed(fixed) => encode_fixed_point_bytes(value, fixed, endianness, strict),
+        ScalarType::U8 => integer!(u8),
+        ScalarType::I8 => integer!(i8),
+        ScalarType::U16 => integer!(u16),
+        ScalarType::I16 => integer!(i16),
+        ScalarType::U32 => integer!(u32),
+        ScalarType::I32 => integer!(i32),
+        ScalarType::U64 => integer!(u64),
+        ScalarType::I64 => integer!(i64),
+        ScalarType::F32 => {
+            if mode != ConversionMode::Lenient
+                && let DataValue::F64(v) = value
+                && v.abs() > f64::from(f32::MAX)
+            {
+                return Err(err!(format!("float value {v} out of range for f32")));
+            }
+            float!(f32)
+        }
+        ScalarType::F64 => float!(f64),
+        ScalarType::Fixed(fixed) => {
+            let raw = encode_fixed_point_value(value, fixed, mode)?;
+            Ok((
+                encode_integer_bytes(raw, fixed, endianness)?,
+                AppliedValue::Fixed {
+                    raw,
+                    fractional_bits: fixed.fractional_bits,
+                },
+            ))
+        }
     }
 }

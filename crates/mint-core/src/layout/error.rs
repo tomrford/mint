@@ -41,6 +41,20 @@ pub enum LayoutError {
         source: Box<LayoutError>,
     },
 
+    #[error("for input '{name}'")]
+    InInput {
+        name: String,
+        #[source]
+        source: Box<LayoutError>,
+    },
+
+    #[error("at element {index}")]
+    InElement {
+        index: String,
+        #[source]
+        source: Box<LayoutError>,
+    },
+
     #[error(
         "bitfield value {value} out of range for {bits}-bit {signedness} field ({min}..={max})"
     )]
