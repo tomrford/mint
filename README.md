@@ -16,6 +16,10 @@ cargo add mint-core
 cargo install mint-cli
 ```
 
+For Excel workbooks, use `cargo add mint-core --features excel`. The CLI always includes Excel support.
+
+The [in-memory example](https://github.com/tomrford/mint/blob/main/crates/mint-core/examples/in_memory.rs) builds from TOML and JSON strings, generates a C header and renders both output formats on native Rust and `wasm32-unknown-unknown`.
+
 ### Documentation
 
 - [Layout files](https://github.com/tomrford/mint/blob/main/crates/mint-cli/doc/layout.md)

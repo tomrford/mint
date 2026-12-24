@@ -1,9 +1,11 @@
 pub mod error;
+#[cfg(feature = "excel")]
 mod excel;
 mod json;
 
 use crate::layout::value::{DataValue, ValueSource};
 use error::DataError;
+#[cfg(feature = "excel")]
 pub use excel::{ExcelDataSource, ExcelDataSourceOptions};
 pub use json::JsonDataSource;
 

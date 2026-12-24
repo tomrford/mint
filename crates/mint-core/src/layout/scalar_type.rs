@@ -295,8 +295,3 @@ pub(crate) fn unsupported_fixed_point_error(kind: &str, scalar_type: ScalarType)
         scalar_type
     ))
 }
-
-#[deprecated(note = "Scheduled for removal in mint-core 3.0")]
-pub fn fixed_point_unsupported_error(kind: &str, scalar_type: ScalarType) -> LayoutError {
-    unsupported_fixed_point_error(kind, scalar_type)
-}

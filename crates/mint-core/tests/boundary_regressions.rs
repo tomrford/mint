@@ -1,4 +1,5 @@
 use mint_core::build::{self, BlockSelector, BuildArtifact, BuildFromLayoutsRequest, NamedLayout};
+#[cfg(feature = "excel")]
 use mint_core::data::{DataSource, ExcelDataSource, ExcelDataSourceOptions};
 use mint_core::layout;
 use mint_core::output::{DataRange, OutputFormat};
@@ -252,6 +253,7 @@ word = {{ value = 0x{value:X}, type = "u32" }}
     assert_eq!(ihex32, ":020000040002F8\n:04001000AABBCCDDDE\n:00000001FF");
 }
 
+#[cfg(feature = "excel")]
 #[test]
 fn excel_errors_list_available_sheets_and_columns() {
     let error = |options: ExcelDataSourceOptions| match ExcelDataSource::from_path(
@@ -283,6 +285,7 @@ fn excel_errors_list_available_sheets_and_columns() {
     );
 }
 
+#[cfg(feature = "excel")]
 #[test]
 fn excel_rejects_ambiguous_names_and_incomplete_matrices() {
     for (fixture, expected) in [
@@ -308,6 +311,7 @@ fn excel_rejects_ambiguous_names_and_incomplete_matrices() {
     }
 }
 
+#[cfg(feature = "excel")]
 #[test]
 fn excel_loads_array_sheets_lazily_and_surfaces_sheet_read_errors() {
     let source = ExcelDataSource::from_path(
