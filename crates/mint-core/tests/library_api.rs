@@ -46,6 +46,76 @@ fn build_deduplicates_equivalent_layout_paths() {
 }
 
 #[test]
+fn prepared_layout_separates_alignment_from_unused_capacity_across_edits() {
+    use mint_core::build::{BuildOptions, PreparedBuild};
+    use mint_core::data::JsonDataSource;
+
+    let config = layout::parse_toml_layout(
+        r#"
+[mint]
+abi = "generic-le"
+[sample.header]
+start_address = 0
+length = 32
+[sample.data]
+tag = { type = "u8", value = 255 }
+count = { type = "u32", value = 0xFFFFFFFF }
+items = { type = "u8", size = 5, default = [255,255] }
+
+[other.header]
+start_address = 32
+length = 96
+[other.data]
+grid = { type = "u16", size = [2,2], default = [[1,2]] }
+links = { type = "u32", size = 2, ref = [0] }
+label = { type = "u16", size = 4, value = "é" }
+bytes = { type = "u8", size = 4, value = [255] }
+"#,
+    )
+    .unwrap();
+    let layouts = [NamedLayout {
+        name: "device.toml".into(),
+        config,
+    }];
+    let plan = PreparedBuild::new(&layouts, &[BlockSelector::all("device.toml")]).unwrap();
+    let (_, sample) = plan.inspect().next().unwrap();
+    let layout = sample.layout_stats;
+    assert_eq!(layout.allocated_size, 32);
+    assert_eq!(layout.reserved_size, 16);
+    assert_eq!(layout.alignment_padding, 6); // three before count and three at the tail
+    assert_eq!(layout.field_capacity(), 10);
+    assert_eq!(layout.free_space(), 16);
+    assert_eq!(layout.space_reserved_pct(), 50.0);
+
+    let first = plan.build(None, BuildOptions::default()).unwrap();
+    assert_eq!(first.ranges[0].bytestream, [0xff; 16]);
+    let stats = &first.stats;
+    let sample = &stats.block_stats[0];
+    assert_eq!(sample.layout_stats, layout);
+    assert_eq!(sample.unused_capacity, 3);
+    assert_eq!(sample.data_size(), 7);
+    assert_eq!(sample.utilisation_pct(), 21.875);
+    // Unused row, zero-filled address, widened string tail and short literal array.
+    assert_eq!(stats.block_stats[1].unused_capacity, 4 + 4 + 4 + 3);
+    assert_eq!(stats.total_alignment_padding, 6);
+    assert_eq!(stats.total_unused_capacity, 18);
+    assert_eq!(stats.field_capacity(), 38);
+    assert_eq!(stats.data_size(), 20);
+    assert_eq!(stats.free_space(), 84);
+    assert_eq!(stats.utilisation_pct(), 15.625);
+
+    let edit = JsonDataSource::from_str(
+        r#"{"Edit":{"items":[255,255,255,255,255]}}"#,
+        &["Edit".into()],
+    )
+    .unwrap();
+    let full = plan.build(Some(&edit), BuildOptions::default()).unwrap();
+    assert_eq!(full.ranges[0].bytestream, [0xff; 16]);
+    assert_eq!(full.stats.block_stats[0].unused_capacity, 0);
+    assert_eq!(full.stats.data_size(), 23);
+}
+
+#[test]
 fn c28x_build_renders_standard_octet_addresses() {
     let config = layout::parse_toml_layout(
         r#"

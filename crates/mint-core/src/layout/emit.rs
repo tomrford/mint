@@ -17,6 +17,7 @@ use std::borrow::Cow;
 
 pub(crate) struct BuildOutput {
     pub(crate) bytestream: Vec<u8>,
+    pub(crate) unused_capacity: u32,
     pub(crate) checksum_values: Vec<u32>,
 }
 
@@ -25,6 +26,7 @@ struct EmitContext<'a, 'b> {
     conversion: ConversionMode,
     data_source: Option<&'a dyn DataSource>,
     buffer: Vec<u8>,
+    unused_capacity: usize,
     checksum_values: Vec<u32>,
     value_sink: &'b mut ValueCollector,
 }
@@ -49,6 +51,7 @@ pub(crate) fn emit_block(
         conversion,
         data_source,
         buffer,
+        unused_capacity: 0,
         checksum_values: Vec::new(),
         value_sink,
     };
@@ -56,6 +59,7 @@ pub(crate) fn emit_block(
 
     Ok(BuildOutput {
         bytestream: ctx.buffer,
+        unused_capacity: ctx.unused_capacity as u32,
         checksum_values: ctx.checksum_values,
     })
 }
@@ -87,6 +91,7 @@ impl EmitContext<'_, '_> {
             conversion: self.conversion,
             data_source: self.data_source,
             value_sink: self.value_sink,
+            unused_capacity: &mut self.unused_capacity,
             path,
         };
 
@@ -118,6 +123,7 @@ impl EmitContext<'_, '_> {
                         .slot
                         .write_element(index, encode_ref_address(*width, address, self.endianness));
                 }
+                writer.record_array_usage(addresses.len());
                 // Unused entries encode address zero.
                 let zero = encode_ref_address(*width, 0, self.endianness);
                 for index in addresses.len()..*capacity {
@@ -155,10 +161,16 @@ struct LeafWriter<'a, 'b> {
     conversion: ConversionMode,
     data_source: Option<&'b dyn DataSource>,
     value_sink: &'a mut ValueCollector,
+    unused_capacity: &'a mut usize,
     path: &'a [&'a str],
 }
 
 impl LeafWriter<'_, '_> {
+    fn record_array_usage(&mut self, used: usize) {
+        let slots = self.slot.bytes.len() / self.slot.abi.array_stride;
+        *self.unused_capacity += (slots - used) * self.slot.abi.storage_size;
+    }
+
     fn lookup<'a>(
         &self,
         name: &str,
@@ -224,6 +236,7 @@ impl LeafWriter<'_, '_> {
             },
             (LeafDimensions::TwoD { rows, cols, strict }, InputValue::TwoD(data)) => {
                 check_matrix(data, rows, cols, strict)?;
+                self.record_array_usage(data.len() * cols);
                 self.emit_2d_array(scalar_type, data)
             }
             _ => Err(LayoutError::InvalidLayout(format!(
@@ -313,6 +326,7 @@ impl LeafWriter<'_, '_> {
         scalar_type: ScalarType,
         values: &[DataValue],
     ) -> Result<(), LayoutError> {
+        self.record_array_usage(values.len());
         let row = self.emit_row(scalar_type, values, None)?;
         self.value_sink
             .record_value(self.path, || Ok(Value::Array(row)))
@@ -347,6 +361,7 @@ impl LeafWriter<'_, '_> {
     }
 
     fn emit_string(&mut self, text: &str, width: StringWidth) -> Result<(), LayoutError> {
+        self.record_array_usage(text.len());
         match width {
             StringWidth::U8 if self.slot.abi.array_stride == 1 => {
                 self.slot.bytes[..text.len()].copy_from_slice(text.as_bytes());
