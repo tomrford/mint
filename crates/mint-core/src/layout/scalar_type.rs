@@ -150,6 +150,21 @@ impl ScalarType {
         )
     }
 
+    /// For primitive integer scalar types (excluding fixed-point), returns `(width, signed)`.
+    pub(crate) const fn integer_storage(self) -> Option<(IntWidth, bool)> {
+        match self {
+            Self::U8 => Some((IntWidth::Bits8, false)),
+            Self::U16 => Some((IntWidth::Bits16, false)),
+            Self::U32 => Some((IntWidth::Bits32, false)),
+            Self::U64 => Some((IntWidth::Bits64, false)),
+            Self::I8 => Some((IntWidth::Bits8, true)),
+            Self::I16 => Some((IntWidth::Bits16, true)),
+            Self::I32 => Some((IntWidth::Bits32, true)),
+            Self::I64 => Some((IntWidth::Bits64, true)),
+            Self::F32 | Self::F64 | Self::Fixed(_) => None,
+        }
+    }
+
     pub fn fixed_point(&self) -> Option<FixedPointType> {
         match self {
             ScalarType::Fixed(fixed) => Some(*fixed),

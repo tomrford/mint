@@ -60,7 +60,7 @@ impl DataValue {
     }
 
     /// Encodes each string byte as one `u8` or `u16` array element.
-    pub(crate) fn string_elements(
+    fn string_elements(
         &self,
         scalar_type: ScalarType,
         endianness: Endianness,

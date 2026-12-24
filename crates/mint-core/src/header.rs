@@ -1,10 +1,10 @@
 use crate::error::MintError;
-use crate::layout::abi::{Abi, ScalarAbi};
-use crate::layout::entry::{BitmapFieldSource, EntrySource, LeafEntry, SizeSource};
+use crate::layout::abi::Abi;
 use crate::layout::error::LayoutError;
-use crate::layout::resolved::ResolvedNode;
+use crate::layout::resolved::{
+    BoundLeafKind, LayoutNode, LeafDimensions, PlannedBranch, PlannedLeaf,
+};
 use crate::layout::selection::{BlockSelector, LayoutSelection, SelectedBlock, SelectionError};
-use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -24,17 +24,12 @@ pub fn generate(blocks: &[BlockSelector]) -> Result<String, MintError> {
             source: Box::new((*source).into()),
         },
     })?;
-    let blocks = prepared.blocks();
-    let mut names = NameRegistry::default();
-    let mut guard = String::from("MINT");
-    let mut macros = String::new();
-    let mut typedefs = String::new();
-    let mut assertions = String::new();
+    let mut emitter = HeaderEmitter::new();
     let mut abi_layout: Option<(&Path, Abi)> = None;
     let mut includes: Option<(&Path, &[String])> = None;
 
-    for selected in blocks {
-        let abi = selected.plan.resolved.abi();
+    for selected in prepared.blocks() {
+        let abi = selected.plan.abi;
         if let Some((first_path, first_abi)) = abi_layout {
             if (first_abi.family(), first_abi.address_unit_bits())
                 != (abi.family(), abi.address_unit_bits())
@@ -69,53 +64,18 @@ pub fn generate(blocks: &[BlockSelector]) -> Result<String, MintError> {
             }
             includes = Some((selected.path, configured_includes));
         }
-        let macro_prefix = render_block(
-            &selected,
-            &mut names,
-            &mut macros,
-            &mut typedefs,
-            &mut assertions,
-        )
-        .map_err(|source| MintError::InHeaderBlock {
-            block_name: selected.name.to_owned(),
-            layout_file: selected.path.display().to_string(),
-            source: Box::new(source.into()),
-        })?;
-        guard.push('_');
-        guard.push_str(&macro_prefix);
+        emitter
+            .emit_block(&selected)
+            .map_err(|source| MintError::InHeaderBlock {
+                block_name: selected.name.to_owned(),
+                layout_file: selected.path.display().to_string(),
+                source: Box::new(source.into()),
+            })?;
     }
 
-    guard.push_str("_H");
-    if names.members.contains("CHAR_BIT") {
-        return Err(
-            header_error("field 'CHAR_BIT' collides with the required CHAR_BIT macro").into(),
-        );
-    }
-    for member in &names.members {
-        if member == &guard || names.macros.contains_key(member) {
-            return Err(
-                header_error(format!("field '{member}' collides with a generated macro")).into(),
-            );
-        }
-    }
-    let mut output = String::with_capacity(
-        macros.len() + typedefs.len() + assertions.len() + guard.len() * 3 + 64,
-    );
-    let _ = writeln!(output, "#ifndef {guard}\n#define {guard}");
-    if let Some((_, includes)) = includes
-        && !includes.is_empty()
-    {
-        output.push('\n');
-        for include in includes {
-            let _ = writeln!(output, "#include {include}");
-        }
-    }
-
-    output.push_str(&macros);
-    output.push_str(&typedefs);
-    output.push_str(&assertions);
-    let _ = writeln!(output, "\n#endif /* {guard} */");
-    Ok(output)
+    emitter
+        .finish(includes.map(|(_, list)| list))
+        .map_err(Into::into)
 }
 
 fn validate_include(include: &str) -> Result<(), String> {
@@ -141,14 +101,28 @@ fn validate_include(include: &str) -> Result<(), String> {
     }
 }
 
-#[derive(Default)]
+enum MacroOrigin {
+    Required,
+    Generated(String),
+}
+
 struct NameRegistry {
     block_prefixes: HashMap<String, String>,
-    macros: HashMap<String, String>,
+    macros: HashMap<String, MacroOrigin>,
     members: HashSet<String>,
 }
 
 impl NameRegistry {
+    fn new() -> Self {
+        let mut macros = HashMap::new();
+        macros.insert("CHAR_BIT".to_owned(), MacroOrigin::Required);
+        Self {
+            block_prefixes: HashMap::new(),
+            macros,
+            members: HashSet::new(),
+        }
+    }
+
     fn add_block_prefix(&mut self, prefix: &str, block: &str) -> Result<(), LayoutError> {
         if let Some(existing) = self
             .block_prefixes
@@ -162,336 +136,317 @@ impl NameRegistry {
     }
 
     fn add_macro(&mut self, name: &str, origin: String) -> Result<(), LayoutError> {
-        if let Some(existing) = self.macros.insert(name.to_owned(), origin.clone()) {
-            return Err(header_error(format!(
-                "'{existing}' and '{origin}' both generate macro '{name}'"
-            )));
+        if let Some(existing) = self
+            .macros
+            .insert(name.to_owned(), MacroOrigin::Generated(origin.clone()))
+        {
+            return Err(header_error(match existing {
+                MacroOrigin::Required => {
+                    format!("'{origin}' collides with the required {name} macro")
+                }
+                MacroOrigin::Generated(existing) => {
+                    format!("'{existing}' and '{origin}' both generate macro '{name}'")
+                }
+            }));
+        }
+        Ok(())
+    }
+
+    fn check_member_collisions(&self, guard: &str) -> Result<(), LayoutError> {
+        for member in &self.members {
+            if let Some(origin) = self.macros.get(member) {
+                return Err(header_error(match origin {
+                    MacroOrigin::Required => {
+                        format!("field '{member}' collides with the required {member} macro")
+                    }
+                    MacroOrigin::Generated(_) => {
+                        format!("field '{member}' collides with a generated macro")
+                    }
+                }));
+            }
+            if member == guard {
+                return Err(header_error(format!(
+                    "field '{member}' collides with a generated macro"
+                )));
+            }
         }
         Ok(())
     }
 }
 
-fn render_block(
-    selected: &SelectedBlock<'_>,
-    names: &mut NameRegistry,
-    macros: &mut String,
-    typedefs: &mut String,
-    assertions: &mut String,
-) -> Result<String, LayoutError> {
-    let block_name = selected.name;
-    let block = selected.plan.block;
-    let typedef_name = format!("{block_name}_t");
-    let macro_prefix = to_upper_snake(block_name, "block name")?;
-    names.add_block_prefix(&macro_prefix, block_name)?;
-
-    let root = &selected.plan.resolved.root;
-
-    let ResolvedNode::Branch {
-        children: source, ..
-    } = root
-    else {
-        unreachable!("resolution rejects block data that is not a table")
-    };
-
-    add_macro(
-        names,
-        macros,
-        format!("{macro_prefix}_START_ADDRESS"),
-        format!("0x{:X}u", block.header.start_address),
-        format!("block header '{block_name}.start_address'"),
-        true,
-    )?;
-    add_macro(
-        names,
-        macros,
-        format!("{macro_prefix}_LENGTH"),
-        format!("0x{:X}u", block.header.length),
-        format!("block header '{block_name}.length'"),
-        false,
-    )?;
-
-    let mut path = Vec::new();
-    collect_macros(
-        source,
-        block_name,
-        &macro_prefix,
-        &selected.layout.fingerprints,
-        names,
-        &mut path,
-        macros,
-    )?;
-
-    typedefs.push_str("\ntypedef struct {\n");
-    render_fields(source, 1, &macro_prefix, &mut path, typedefs)?;
-    let _ = writeln!(typedefs, "}} {typedef_name};");
-
-    assertions.push('\n');
-    render_layout_assertions(block_name, &typedef_name, root, assertions);
-
-    Ok(macro_prefix)
+struct HeaderEmitter {
+    names: NameRegistry,
+    guard: String,
+    macros: String,
+    typedefs: String,
+    assertions: String,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_macros(
-    fields: &[(String, ResolvedNode<'_>)],
-    block_name: &str,
-    block_prefix: &str,
-    fingerprints: &IndexMap<&str, u64>,
-    names: &mut NameRegistry,
-    path: &mut Vec<String>,
-    output: &mut String,
-) -> Result<(), LayoutError> {
-    for (name, node) in fields {
-        names.members.insert(name.clone());
-        path.push(name.clone());
-        match node {
-            ResolvedNode::Branch { children, .. } => {
-                collect_macros(
-                    children,
-                    block_name,
-                    block_prefix,
-                    fingerprints,
-                    names,
-                    path,
-                    output,
-                )?;
-            }
-            ResolvedNode::Leaf {
-                leaf, scalar_abi, ..
-            } => collect_leaf_macros(
-                leaf,
-                block_name,
-                block_prefix,
-                fingerprints,
-                names,
-                path,
-                output,
-                *scalar_abi,
-            )?,
+impl HeaderEmitter {
+    fn new() -> Self {
+        Self {
+            names: NameRegistry::new(),
+            guard: String::from("MINT"),
+            macros: String::new(),
+            typedefs: String::new(),
+            assertions: String::new(),
         }
-        path.pop();
     }
-    Ok(())
+
+    fn add_macro(
+        &mut self,
+        name: String,
+        value: String,
+        origin: String,
+        group_start: bool,
+    ) -> Result<(), LayoutError> {
+        self.names.add_macro(&name, origin)?;
+        if group_start {
+            self.macros.push('\n');
+        }
+        let _ = writeln!(self.macros, "#define {name} {value}");
+        Ok(())
+    }
+
+    fn emit_block(&mut self, selected: &SelectedBlock<'_>) -> Result<(), LayoutError> {
+        let block_name = selected.name;
+        let block = selected.plan.block;
+        let typedef_name = format!("{block_name}_t");
+        let macro_prefix = to_upper_snake(block_name, "block name")?;
+        self.names.add_block_prefix(&macro_prefix, block_name)?;
+
+        self.add_macro(
+            format!("{macro_prefix}_START_ADDRESS"),
+            format!("0x{:X}u", block.header.start_address),
+            format!("block header '{block_name}.start_address'"),
+            true,
+        )?;
+        self.add_macro(
+            format!("{macro_prefix}_LENGTH"),
+            format!("0x{:X}u", block.header.length),
+            format!("block header '{block_name}.length'"),
+            false,
+        )?;
+
+        self.typedefs.push_str("\ntypedef struct {\n");
+        self.assertions.push('\n');
+
+        let root = &selected.plan.root;
+        let mut block_emitter = BlockEmitter {
+            header: self,
+            block_name,
+            typedef_name: &typedef_name,
+            field_path: String::new(),
+            macro_path: macro_prefix.clone(),
+        };
+        block_emitter.emit_branch(root, 1)?;
+
+        let _ = writeln!(self.typedefs, "}} {typedef_name};");
+        let root_size = root.coordinates.size;
+        let _ = writeln!(
+            self.assertions,
+            "_Static_assert(sizeof({typedef_name}) * CHAR_BIT == {root_size}u * 8u, \"Mint ABI size mismatch for {typedef_name}\");"
+        );
+
+        self.guard.push('_');
+        self.guard.push_str(&macro_prefix);
+        Ok(())
+    }
+
+    fn finish(mut self, includes: Option<&[String]>) -> Result<String, LayoutError> {
+        self.guard.push_str("_H");
+        self.names.check_member_collisions(&self.guard)?;
+
+        let mut output = String::with_capacity(
+            self.macros.len()
+                + self.typedefs.len()
+                + self.assertions.len()
+                + self.guard.len() * 3
+                + 64,
+        );
+        let _ = writeln!(output, "#ifndef {}\n#define {}", self.guard, self.guard);
+        if let Some(includes) = includes
+            && !includes.is_empty()
+        {
+            output.push('\n');
+            for include in includes {
+                let _ = writeln!(output, "#include {include}");
+            }
+        }
+
+        output.push_str(&self.macros);
+        output.push_str(&self.typedefs);
+        output.push_str(&self.assertions);
+        let _ = writeln!(output, "\n#endif /* {} */", self.guard);
+        Ok(output)
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_leaf_macros(
-    leaf: &LeafEntry,
-    block_name: &str,
-    block_prefix: &str,
-    fingerprints: &IndexMap<&str, u64>,
-    names: &mut NameRegistry,
-    path: &[String],
-    output: &mut String,
-    scalar_abi: ScalarAbi,
-) -> Result<(), LayoutError> {
-    let size = leaf.size;
+struct BlockEmitter<'a, 'b> {
+    header: &'b mut HeaderEmitter,
+    block_name: &'a str,
+    typedef_name: &'a str,
+    field_path: String,
+    macro_path: String,
+}
 
-    let path_prefix = macro_path(block_prefix, path)?;
-    if let Some(size) = size {
-        match size {
-            SizeSource::OneD(length) => {
-                add_macro(
-                    names,
-                    output,
-                    format!("{path_prefix}_LEN"),
-                    format!("{length}u"),
-                    format!("array '{}#{}'", block_name, path.join(".")),
+impl BlockEmitter<'_, '_> {
+    fn emit_branch(&mut self, branch: &PlannedBranch<'_>, depth: usize) -> Result<(), LayoutError> {
+        let indent = "  ".repeat(depth);
+        let parent_field_len = self.field_path.len();
+        let parent_macro_len = self.macro_path.len();
+
+        for &(name, ref node) in &branch.children {
+            self.header.names.members.insert(name.to_owned());
+
+            if parent_field_len != 0 {
+                self.field_path.push('.');
+            }
+            self.field_path.push_str(name);
+
+            let segment = to_upper_snake(name, "field name")?;
+            self.macro_path.push('_');
+            self.macro_path.push_str(&segment);
+
+            let offset = node.coordinates().offset;
+            let _ = writeln!(
+                self.header.assertions,
+                "_Static_assert(offsetof({}, {}) * CHAR_BIT == {offset}u * 8u, \"Mint ABI offset mismatch for {}.{}\");",
+                self.typedef_name, self.field_path, self.block_name, self.field_path
+            );
+
+            match node {
+                LayoutNode::Branch(sub) => {
+                    let _ = writeln!(self.header.typedefs, "{indent}struct {{");
+                    self.emit_branch(sub, depth + 1)?;
+                    let _ = writeln!(self.header.typedefs, "{indent}}} {name};");
+                }
+                LayoutNode::Leaf(leaf) => {
+                    self.emit_leaf_macros(leaf)?;
+                    self.emit_leaf_field(name, leaf, &indent);
+                }
+            }
+
+            self.field_path.truncate(parent_field_len);
+            self.macro_path.truncate(parent_macro_len);
+        }
+        Ok(())
+    }
+
+    fn emit_leaf_macros(&mut self, leaf: &PlannedLeaf<'_>) -> Result<(), LayoutError> {
+        match leaf.dimensions {
+            LeafDimensions::Scalar => {}
+            LeafDimensions::OneD { len, .. } => {
+                self.header.add_macro(
+                    format!("{}_LEN", self.macro_path),
+                    format!("{len}u"),
+                    format!("array '{}#{}'", self.block_name, self.field_path),
                     true,
                 )?;
             }
-            SizeSource::TwoD([rows, columns]) => {
-                let origin = format!("array '{}#{}'", block_name, path.join("."));
-                add_macro(
-                    names,
-                    output,
-                    format!("{path_prefix}_ROWS"),
+            LeafDimensions::TwoD { rows, cols, .. } => {
+                let origin = format!("array '{}#{}'", self.block_name, self.field_path);
+                self.header.add_macro(
+                    format!("{}_ROWS", self.macro_path),
                     format!("{rows}u"),
                     origin.clone(),
                     true,
                 )?;
-                add_macro(
-                    names,
-                    output,
-                    format!("{path_prefix}_COLS"),
-                    format!("{columns}u"),
+                self.header.add_macro(
+                    format!("{}_COLS", self.macro_path),
+                    format!("{cols}u"),
                     origin,
                     false,
                 )?;
             }
         }
-    }
 
-    if let EntrySource::Bitmap(fields) = &leaf.source {
-        let width = scalar_abi.storage_size * 8;
-        let mut shift = 0usize;
-        for field in fields {
-            if let BitmapFieldSource::Name(data_name) = &field.source {
-                let region = to_upper_snake(data_name, "bitmap data-source name")?;
-                let origin = format!(
-                    "bitmap region '{}' in '{}#{}'",
-                    data_name,
-                    block_name,
-                    path.join(".")
-                );
-                let prefix = format!("{path_prefix}_{region}");
-                add_macro(
-                    names,
-                    output,
-                    format!("{prefix}_SHIFT"),
-                    format!("{shift}u"),
-                    origin.clone(),
+        match &leaf.kind {
+            BoundLeafKind::Bitmap { width, fields, .. } => {
+                let storage_bits = usize::from(width.bits());
+                let mut shift = 0usize;
+                for field in *fields {
+                    if let Some(data_name) = field.data_name() {
+                        let region = to_upper_snake(data_name, "bitmap data-source name")?;
+                        let origin = format!(
+                            "bitmap region '{}' in '{}#{}'",
+                            data_name, self.block_name, self.field_path
+                        );
+                        let prefix = format!("{}_{region}", self.macro_path);
+                        self.header.add_macro(
+                            format!("{prefix}_SHIFT"),
+                            format!("{shift}u"),
+                            origin.clone(),
+                            true,
+                        )?;
+                        self.header.add_macro(
+                            format!("{prefix}_MASK"),
+                            bitmap_mask(storage_bits, field.bits, shift),
+                            origin,
+                            false,
+                        )?;
+                    }
+                    shift += field.bits;
+                }
+            }
+            BoundLeafKind::Fingerprint(value) => {
+                self.header.add_macro(
+                    format!("{}_FINGERPRINT", self.macro_path),
+                    format!("UINT64_C(0x{value:016X})"),
+                    format!("fingerprint '{}#{}'", self.block_name, self.field_path),
                     true,
                 )?;
-                add_macro(
-                    names,
-                    output,
-                    format!("{prefix}_MASK"),
-                    bitmap_mask(width, field.bits, shift),
-                    origin,
-                    false,
-                )?;
             }
-            shift += field.bits;
+            BoundLeafKind::DataSource(_)
+            | BoundLeafKind::Literal(_)
+            | BoundLeafKind::Ref { .. }
+            | BoundLeafKind::RefList { .. }
+            | BoundLeafKind::Checksum(_) => {}
         }
+
+        Ok(())
     }
 
-    if let EntrySource::Fingerprint(target) = &leaf.source {
-        let target_name = target.block_name(block_name);
-        let value = fingerprints.get(target_name).ok_or_else(|| {
-            header_error(format!(
-                "fingerprint target '{target_name}' from '{}' does not exist",
-                path.join(".")
-            ))
-        })?;
-        add_macro(
-            names,
-            output,
-            format!("{path_prefix}_FINGERPRINT"),
-            format!("UINT64_C(0x{value:016X})"),
-            format!("fingerprint '{}#{}'", block_name, path.join(".")),
-            true,
-        )?;
-    }
-
-    Ok(())
-}
-
-fn add_macro(
-    names: &mut NameRegistry,
-    output: &mut String,
-    name: String,
-    value: String,
-    origin: String,
-    group_start: bool,
-) -> Result<(), LayoutError> {
-    names.add_macro(&name, origin)?;
-    if group_start {
-        output.push('\n');
-    }
-    let _ = writeln!(output, "#define {name} {value}");
-    Ok(())
-}
-
-fn render_fields(
-    fields: &[(String, ResolvedNode<'_>)],
-    depth: usize,
-    block_prefix: &str,
-    path: &mut Vec<String>,
-    output: &mut String,
-) -> Result<(), LayoutError> {
-    let indent = "  ".repeat(depth);
-    for (name, node) in fields {
-        path.push(name.clone());
-        match node {
-            ResolvedNode::Branch { children, .. } => {
-                output.push_str(&format!("{indent}struct {{\n"));
-                render_fields(children, depth + 1, block_prefix, path, output)?;
-                output.push_str(&format!("{indent}}} {name};\n"));
+    fn emit_leaf_field(&mut self, name: &str, leaf: &PlannedLeaf<'_>, indent: &str) {
+        let c_type = leaf.scalar_abi.c_type;
+        let _ = write!(self.header.typedefs, "{indent}{c_type} {name}");
+        match leaf.dimensions {
+            LeafDimensions::Scalar => {}
+            LeafDimensions::OneD { .. } => {
+                let _ = write!(self.header.typedefs, "[{}_LEN]", self.macro_path);
             }
-            ResolvedNode::Leaf {
-                leaf, scalar_abi, ..
-            } => {
-                let c_type = scalar_abi.c_type;
-                let dimensions = match leaf.size {
-                    None => String::new(),
-                    Some(SizeSource::OneD(_)) => {
-                        format!("[{}_LEN]", macro_path(block_prefix, path)?)
-                    }
-                    Some(SizeSource::TwoD(_)) => {
-                        let prefix = macro_path(block_prefix, path)?;
-                        format!("[{prefix}_ROWS][{prefix}_COLS]")
-                    }
-                };
-                let comment = match &leaf.source {
-                    EntrySource::Bitmap(_) => " /* bitmap storage */".to_owned(),
-                    EntrySource::Ref(source) if source.is_list() => {
-                        " /* ref addresses */".to_owned()
-                    }
-                    EntrySource::Ref(_) => " /* ref address */".to_owned(),
-                    EntrySource::Fingerprint(_) => " /* fingerprint */".to_owned(),
-                    _ => leaf
-                        .scalar_type
-                        .fixed_point()
-                        .map(|fixed| format!(" /* {fixed} */"))
-                        .unwrap_or_default(),
-                };
-                output.push_str(&format!("{indent}{c_type} {name}{dimensions};{comment}\n"));
+            LeafDimensions::TwoD { .. } => {
+                let _ = write!(
+                    self.header.typedefs,
+                    "[{0}_ROWS][{0}_COLS]",
+                    self.macro_path
+                );
             }
         }
-        path.pop();
-    }
-    Ok(())
-}
-
-fn render_layout_assertions(
-    block_name: &str,
-    typedef_name: &str,
-    root: &ResolvedNode<'_>,
-    output: &mut String,
-) {
-    render_node_assertions(block_name, typedef_name, root, &mut String::new(), output);
-    let root_size = root.coordinates().size;
-    let _ = writeln!(
-        output,
-        "_Static_assert(sizeof({typedef_name}) * CHAR_BIT == {root_size}u * 8u, \"Mint ABI size mismatch for {typedef_name}\");"
-    );
-}
-
-fn render_node_assertions(
-    block_name: &str,
-    typedef_name: &str,
-    node: &ResolvedNode<'_>,
-    path: &mut String,
-    output: &mut String,
-) {
-    let ResolvedNode::Branch { children, .. } = node else {
-        return;
-    };
-
-    let parent_len = path.len();
-    for (name, child) in children {
-        if parent_len != 0 {
-            path.push('.');
+        match &leaf.kind {
+            BoundLeafKind::Bitmap { .. } => {
+                let _ = writeln!(self.header.typedefs, "; /* bitmap storage */");
+            }
+            BoundLeafKind::RefList { .. } => {
+                let _ = writeln!(self.header.typedefs, "; /* ref addresses */");
+            }
+            BoundLeafKind::Ref { .. } => {
+                let _ = writeln!(self.header.typedefs, "; /* ref address */");
+            }
+            BoundLeafKind::Fingerprint(_) => {
+                let _ = writeln!(self.header.typedefs, "; /* fingerprint */");
+            }
+            BoundLeafKind::DataSource(_)
+            | BoundLeafKind::Literal(_)
+            | BoundLeafKind::Checksum(_) => {
+                if let Some(fixed) = leaf.scalar_type.fixed_point() {
+                    let _ = writeln!(self.header.typedefs, "; /* {fixed} */");
+                } else {
+                    let _ = writeln!(self.header.typedefs, ";");
+                }
+            }
         }
-        path.push_str(name);
-        let offset = child.coordinates().offset;
-        let _ = writeln!(
-            output,
-            "_Static_assert(offsetof({typedef_name}, {path}) * CHAR_BIT == {offset}u * 8u, \"Mint ABI offset mismatch for {block_name}.{path}\");"
-        );
-        render_node_assertions(block_name, typedef_name, child, path, output);
-        path.truncate(parent_len);
     }
-}
-
-fn macro_path(block_prefix: &str, path: &[String]) -> Result<String, LayoutError> {
-    let mut parts = Vec::with_capacity(path.len() + 1);
-    parts.push(block_prefix.to_owned());
-    for segment in path {
-        parts.push(to_upper_snake(segment, "field name")?);
-    }
-    Ok(parts.join("_"))
 }
 
 fn bitmap_mask(storage_bits: usize, region_bits: usize, shift: usize) -> String {

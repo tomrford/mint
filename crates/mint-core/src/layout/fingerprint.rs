@@ -1,7 +1,9 @@
 use super::abi::Endianness;
-use super::entry::{EntrySource, RefSource, RefTarget, SizeSource};
 use super::error::LayoutError;
-use super::resolved::{ResolvedLayout, ResolvedNode, TargetKind};
+use super::resolved::{
+    LayoutNode, LeafDimensions, ResolvedBranch, ResolvedLayout, ResolvedLeafKind, ResolvedNode,
+    ResolvedPathRef, ResolvedRef, ResolvedRefTarget, TargetKind,
+};
 use super::scalar_type::ScalarType;
 
 const HASH_CONTEXT: &str = "mint block ABI fingerprint v2";
@@ -14,7 +16,7 @@ pub(crate) fn fingerprint(resolved: &ResolvedLayout<'_>) -> Result<u64, LayoutEr
         Endianness::Big => 1,
     }]);
     hash_usize(abi.address_unit_bits(), &mut hasher)?;
-    hash_node(&resolved.root, resolved, &mut hasher)?;
+    hash_branch(&resolved.root, &mut hasher)?;
 
     let digest = hasher.finalize();
     let mut bytes = [0u8; 8];
@@ -22,98 +24,94 @@ pub(crate) fn fingerprint(resolved: &ResolvedLayout<'_>) -> Result<u64, LayoutEr
     Ok(u64::from_be_bytes(bytes))
 }
 
-fn hash_node(
-    node: &ResolvedNode<'_>,
-    resolved: &ResolvedLayout<'_>,
+fn hash_branch(
+    branch: &ResolvedBranch<'_>,
     hasher: &mut blake3::Hasher,
 ) -> Result<(), LayoutError> {
+    hasher.update(&[0]);
+    hash_usize(branch.coordinates.offset, hasher)?;
+    hash_usize(branch.coordinates.size, hasher)?;
+    hash_usize(branch.coordinates.alignment, hasher)?;
+    hash_usize(branch.children.len(), hasher)?;
+    for (_, child) in &branch.children {
+        hash_node(child, hasher)?;
+    }
+    Ok(())
+}
+
+fn hash_node(node: &ResolvedNode<'_>, hasher: &mut blake3::Hasher) -> Result<(), LayoutError> {
     match node {
-        ResolvedNode::Branch {
-            coordinates,
-            children,
-        } => {
-            hasher.update(&[0]);
-            hash_usize(coordinates.offset, hasher)?;
-            hash_usize(coordinates.size, hasher)?;
-            hash_usize(coordinates.alignment, hasher)?;
-            hash_usize(children.len(), hasher)?;
-            for (_, child) in children {
-                hash_node(child, resolved, hasher)?;
-            }
-        }
-        ResolvedNode::Leaf {
-            coordinates,
-            scalar_abi,
-            leaf,
-        } => {
+        LayoutNode::Branch(branch) => hash_branch(branch, hasher),
+        LayoutNode::Leaf(leaf) => {
             hasher.update(&[1]);
-            hash_usize(coordinates.offset, hasher)?;
-            hash_usize(coordinates.size, hasher)?;
-            hash_usize(coordinates.alignment, hasher)?;
-            hash_usize(scalar_abi.storage_size, hasher)?;
-            hash_usize(scalar_abi.alignment, hasher)?;
-            hash_usize(scalar_abi.array_stride, hasher)?;
+            hash_usize(leaf.coordinates.offset, hasher)?;
+            hash_usize(leaf.coordinates.size, hasher)?;
+            hash_usize(leaf.coordinates.alignment, hasher)?;
+            hash_usize(leaf.scalar_abi.storage_size, hasher)?;
+            hash_usize(leaf.scalar_abi.alignment, hasher)?;
+            hash_usize(leaf.scalar_abi.array_stride, hasher)?;
             hash_scalar(leaf.scalar_type, hasher);
-            hash_dimensions(leaf.size.as_ref(), hasher)?;
-            match &leaf.source {
-                EntrySource::Bitmap(fields) => {
+            hash_dimensions(leaf.dimensions, hasher)?;
+            match &leaf.kind {
+                ResolvedLeafKind::Bitmap { fields, .. } => {
                     hasher.update(&[1]);
                     hash_usize(fields.len(), hasher)?;
-                    for field in fields {
+                    for field in *fields {
                         hash_usize(field.bits, hasher)?;
                     }
                 }
-                EntrySource::Ref(RefSource::Scalar(RefTarget::Path(path))) => {
+                ResolvedLeafKind::Ref(ResolvedRef::Scalar {
+                    target: ResolvedRefTarget::Path(target),
+                    ..
+                }) => {
                     hasher.update(&[2]);
-                    hash_resolved_ref_target(path, None, resolved, hasher)?;
+                    hash_resolved_ref_target(*target, hasher)?;
                 }
-                EntrySource::Ref(RefSource::Scalar(RefTarget::Address(_))) => {
+                ResolvedLeafKind::Ref(ResolvedRef::Scalar {
+                    target: ResolvedRefTarget::Address(_),
+                    ..
+                }) => {
                     hasher.update(&[2, 2]);
                 }
-                EntrySource::Ref(RefSource::List(targets)) => {
+                ResolvedLeafKind::Ref(ResolvedRef::List {
+                    capacity, targets, ..
+                }) => {
                     hasher.update(&[2, 3]);
-                    let Some(SizeSource::OneD(capacity)) = leaf.size else {
-                        return Err(layout_size_error(
-                            "ref list dimensions disappeared after resolution",
-                        ));
-                    };
-                    for index in 0..capacity {
+                    for index in 0..*capacity {
                         match targets.get(index) {
-                            Some(RefTarget::Path(path)) => {
-                                hash_resolved_ref_target(path, Some(index), resolved, hasher)?;
+                            Some(ResolvedRefTarget::Path(target)) => {
+                                hash_resolved_ref_target(*target, hasher)?;
                             }
-                            Some(RefTarget::Address(_)) | None => {
+                            Some(ResolvedRefTarget::Address(_)) | None => {
                                 hasher.update(&[2]);
                             }
                         }
                     }
                 }
-                _ => {
+                ResolvedLeafKind::Name(_)
+                | ResolvedLeafKind::Value(_)
+                | ResolvedLeafKind::Const(_)
+                | ResolvedLeafKind::Checksum(_)
+                | ResolvedLeafKind::Fingerprint(_) => {
                     hasher.update(&[0]);
                 }
             }
+            Ok(())
         }
     }
-    Ok(())
 }
 
 fn hash_resolved_ref_target(
-    path: &str,
-    index: Option<usize>,
-    resolved: &ResolvedLayout<'_>,
+    target: ResolvedPathRef<'_>,
     hasher: &mut blake3::Hasher,
 ) -> Result<(), LayoutError> {
-    let target = resolved.ref_target(path, index)?;
     hasher.update(&[match target.kind {
         TargetKind::Branch => 0,
         TargetKind::Leaf => 1,
     }]);
-    let target_offset = resolved
-        .abi()
-        .offset_to_address_units(target.coordinates.offset)?;
-    hash_u64(target_offset, hasher);
-    hash_usize(target.coordinates.size, hasher)?;
-    hash_usize(target.coordinates.alignment, hasher)?;
+    hash_u64(target.offset_units, hasher);
+    hash_usize(target.size, hasher)?;
+    hash_usize(target.alignment, hasher)?;
     Ok(())
 }
 
@@ -162,36 +160,33 @@ fn hash_scalar(scalar: ScalarType, hasher: &mut blake3::Hasher) {
 }
 
 fn hash_dimensions(
-    dimensions: Option<&SizeSource>,
+    dimensions: LeafDimensions,
     hasher: &mut blake3::Hasher,
 ) -> Result<(), LayoutError> {
     match dimensions {
-        None => {
+        LeafDimensions::Scalar => {
             hasher.update(&[0]);
         }
-        Some(SizeSource::OneD(length)) => {
+        LeafDimensions::OneD { len, .. } => {
             hasher.update(&[1]);
-            hash_usize(*length, hasher)?;
+            hash_usize(len, hasher)?;
         }
-        Some(SizeSource::TwoD([rows, columns])) => {
+        LeafDimensions::TwoD { rows, cols, .. } => {
             hasher.update(&[2]);
-            hash_usize(*rows, hasher)?;
-            hash_usize(*columns, hasher)?;
+            hash_usize(rows, hasher)?;
+            hash_usize(cols, hasher)?;
         }
     }
     Ok(())
 }
 
 fn hash_usize(value: usize, hasher: &mut blake3::Hasher) -> Result<(), LayoutError> {
-    let value = u64::try_from(value).map_err(|_| layout_size_error("layout value exceeds u64"))?;
+    let value = u64::try_from(value)
+        .map_err(|_| LayoutError::InvalidLayout("layout value exceeds u64".to_owned()))?;
     hash_u64(value, hasher);
     Ok(())
 }
 
 fn hash_u64(value: u64, hasher: &mut blake3::Hasher) {
     hasher.update(&value.to_le_bytes());
-}
-
-fn layout_size_error(message: impl Into<String>) -> LayoutError {
-    LayoutError::InvalidLayout(message.into())
 }

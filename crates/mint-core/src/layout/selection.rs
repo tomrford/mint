@@ -1,7 +1,7 @@
 use super::block::{Block, Config};
 use super::error::LayoutError;
 use super::fingerprint::fingerprint;
-use super::resolved::{LeafBinding, PlannedBlock, ResolvedLayout};
+use super::resolved::{PlannedBlock, ResolvedLayout, StagedBlock};
 use indexmap::IndexMap;
 use indexmap::map::Slice;
 use rayon::prelude::*;
@@ -152,7 +152,7 @@ impl<'a> LayoutSelection<'a> {
             .par_iter()
             .zip(roots)
             .map(|((path, config), roots)| {
-                plan_layout(config, roots, false)
+                plan_layout(config, roots)
                     .map(|plan| (path.as_path(), plan))
                     .map_err(|error| match error {
                         LayoutError::InBlock { block, source } => SelectionError::InBlock {
@@ -237,44 +237,56 @@ fn block_not_found(config: &Config, name: &str, path: Option<&Path>) -> LayoutEr
 pub(crate) struct PlannedLayout<'a> {
     pub(crate) config: &'a Config,
     blocks: IndexMap<&'a str, PlannedBlock<'a>>,
-    pub(crate) fingerprints: IndexMap<&'a str, u64>,
 }
 
-/// Validate selected blocks and resolve the shapes needed for their fingerprints.
-pub(crate) fn plan_layout<'a>(
+struct StagedLayout<'a> {
+    config: &'a Config,
+    blocks: IndexMap<&'a str, StagedBlock<'a>>,
+    fingerprints: IndexMap<&'a str, u64>,
+}
+
+/// Validate selected blocks and compute the fingerprints required by `roots`.
+fn stage_layout<'a>(
     config: &'a Config,
     roots: impl IntoIterator<Item = (&'a str, &'a Block)>,
     hash_roots: bool,
-) -> Result<PlannedLayout<'a>, LayoutError> {
+) -> Result<StagedLayout<'a>, LayoutError> {
+    let mut resolved_blocks = HashMap::new();
     let mut blocks = IndexMap::new();
     let mut required = IndexMap::new();
+
     for (name, block) in roots {
-        let planned = ResolvedLayout::new(&block.data, config.mint.abi)
-            .and_then(|resolved| resolved.prepare(name, block, config))
+        let resolved = ResolvedLayout::new(&block.data, config.mint.abi)
+            .map_err(|source| in_block(name, source))?;
+        let staged = resolved
+            .stage(name, block, config)
             .map_err(|source| in_block(name, source))?;
         if hash_roots {
             required.insert(name, block);
         }
-        for field in &planned.fields {
-            if let LeafBinding::Fingerprint(target) = field.binding {
-                let entry = required.entry(target);
-                if let indexmap::map::Entry::Vacant(entry) = entry {
-                    entry.insert(config.blocks.get(target).ok_or_else(|| {
-                        in_block(name, LayoutError::BlockNotFound(format!(
+        for &target in staged.fingerprint_targets() {
+            let entry = required.entry(target);
+            if let indexmap::map::Entry::Vacant(entry) = entry {
+                entry.insert(config.blocks.get(target).ok_or_else(|| {
+                    in_block(
+                        name,
+                        LayoutError::BlockNotFound(format!(
                             "fingerprint target '{target}' from block '{name}'. Available blocks: {}",
                             block_names(config)
-                        )))
-                    })?);
-                }
+                        )),
+                    )
+                })?);
             }
         }
-        blocks.insert(name, planned);
+        resolved_blocks.insert(name, resolved);
+        blocks.insert(name, staged);
     }
+
     let fingerprints = required
         .into_iter()
         .map(|(name, block)| {
-            let digest = match blocks.get(name) {
-                Some(planned) => fingerprint(&planned.resolved),
+            let digest = match resolved_blocks.get(name) {
+                Some(resolved) => fingerprint(resolved),
                 None => ResolvedLayout::new(&block.data, config.mint.abi)
                     .and_then(|resolved| fingerprint(&resolved)),
             };
@@ -283,11 +295,57 @@ pub(crate) fn plan_layout<'a>(
                 .map_err(|source| in_block(name, source))
         })
         .collect::<Result<_, _>>()?;
-    Ok(PlannedLayout {
+
+    Ok(StagedLayout {
         config,
         blocks,
         fingerprints,
     })
+}
+
+/// Validate selected blocks and bind every resolved fingerprint into their IR.
+pub(crate) fn plan_layout<'a>(
+    config: &'a Config,
+    roots: impl IntoIterator<Item = (&'a str, &'a Block)>,
+) -> Result<PlannedLayout<'a>, LayoutError> {
+    let staged = stage_layout(config, roots, false)?;
+    let blocks = staged
+        .blocks
+        .into_iter()
+        .map(|(name, block)| {
+            block
+                .bind_fingerprints(&staged.fingerprints)
+                .map(|planned| (name, planned))
+                .map_err(|source| in_block(name, source))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(PlannedLayout {
+        config: staged.config,
+        blocks,
+    })
+}
+
+/// Validate selected blocks and return their own ABI fingerprints in input order.
+pub(crate) fn calculate_fingerprints<'a>(
+    config: &'a Config,
+    roots: impl IntoIterator<Item = (&'a str, &'a Block)>,
+) -> Result<Vec<(&'a str, u64)>, LayoutError> {
+    let staged = stage_layout(config, roots, true)?;
+    staged
+        .blocks
+        .keys()
+        .map(|&name| {
+            let value = staged.fingerprints.get(name).copied().ok_or_else(|| {
+                in_block(
+                    name,
+                    LayoutError::InvalidLayout(format!(
+                        "fingerprint for block '{name}' was not computed"
+                    )),
+                )
+            })?;
+            Ok((name, value))
+        })
+        .collect()
 }
 
 fn block_names(config: &Config) -> String {

@@ -1,0 +1,412 @@
+use super::abi::{EncodedScalar, EndianBytes, Endianness, ScalarAbi};
+use super::checksum;
+use super::conversions::clamp_bitfield_value;
+use super::entry::{BitmapField, BitmapFieldSource, LeafDimensions, RefWidth};
+use super::error::{LayoutError, in_field_path};
+use super::resolved::{
+    BoundLeafKind, LayoutNode, PlannedBlock, PlannedBranch, PlannedLeaf, StringWidth,
+    ValidatedLiteral, check_1d_length,
+};
+use super::scalar_type::{IntWidth, ScalarType};
+use super::used_values::{
+    ValueCollector, array_2d_to_json, array_to_json, data_value_to_json, i128_to_json,
+};
+use super::value::{DataValue, ValueSource};
+use crate::data::DataSource;
+use serde_json::{Map, Value};
+
+pub(crate) struct BuildOutput {
+    pub(crate) bytestream: Vec<u8>,
+    pub(crate) checksum_values: Vec<u32>,
+}
+
+struct EmitContext<'a, 'b> {
+    endianness: Endianness,
+    strict: bool,
+    data_source: Option<&'a dyn DataSource>,
+    buffer: Vec<u8>,
+    checksum_values: Vec<u32>,
+    value_sink: &'b mut ValueCollector,
+}
+
+pub(crate) fn emit_block(
+    plan: &PlannedBlock<'_>,
+    data_source: Option<&dyn DataSource>,
+    strict: bool,
+    value_sink: &mut ValueCollector,
+) -> Result<BuildOutput, LayoutError> {
+    let total_size = plan.total_size();
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(total_size).map_err(|error| {
+        LayoutError::DataValueExportFailed(format!(
+            "failed to allocate {total_size}-byte block buffer: {error}"
+        ))
+    })?;
+    buffer.resize(total_size, plan.block.header.padding);
+
+    let mut ctx = EmitContext {
+        endianness: plan.abi.endianness(),
+        strict,
+        data_source,
+        buffer,
+        checksum_values: Vec::new(),
+        value_sink,
+    };
+    ctx.emit_branch(&plan.root, &mut Vec::new())?;
+
+    Ok(BuildOutput {
+        bytestream: ctx.buffer,
+        checksum_values: ctx.checksum_values,
+    })
+}
+
+impl EmitContext<'_, '_> {
+    fn emit_branch<'a>(
+        &mut self,
+        branch: &PlannedBranch<'a>,
+        path: &mut Vec<&'a str>,
+    ) -> Result<(), LayoutError> {
+        for &(name, ref node) in &branch.children {
+            path.push(name);
+            match node {
+                LayoutNode::Branch(sub) => self.emit_branch(sub, path)?,
+                LayoutNode::Leaf(leaf) => self
+                    .emit_leaf(leaf, path)
+                    .map_err(|error| in_field_path(path, error))?,
+            }
+            path.pop();
+        }
+        Ok(())
+    }
+
+    fn emit_leaf(&mut self, leaf: &PlannedLeaf<'_>, path: &[&str]) -> Result<(), LayoutError> {
+        let (prefix, rest) = self.buffer.split_at_mut(leaf.coordinates.offset);
+        let mut writer = LeafWriter {
+            slot: Slot::new(&mut rest[..leaf.coordinates.size], leaf.scalar_abi),
+            endianness: self.endianness,
+            strict: self.strict,
+            data_source: self.data_source,
+            value_sink: self.value_sink,
+            path,
+        };
+
+        match &leaf.kind {
+            BoundLeafKind::DataSource(name) => {
+                writer.emit_data_source(name, leaf.scalar_type, leaf.dimensions)
+            }
+            BoundLeafKind::Bitmap {
+                width,
+                signed,
+                fields,
+            } => writer.emit_bitmap(*width, *signed, fields),
+            BoundLeafKind::Literal(literal) => writer.emit_literal(leaf.scalar_type, literal),
+            BoundLeafKind::Ref { width, address } => {
+                writer
+                    .slot
+                    .write_scalar(encode_ref_address(*width, *address, self.endianness));
+                writer
+                    .value_sink
+                    .record_value(path, || Ok((*address).into()))
+            }
+            BoundLeafKind::RefList {
+                width,
+                capacity,
+                addresses,
+            } => {
+                for (index, &address) in addresses.iter().enumerate() {
+                    writer
+                        .slot
+                        .write_element(index, encode_ref_address(*width, address, self.endianness));
+                }
+                // Unused entries encode address zero.
+                let zero = encode_ref_address(*width, 0, self.endianness);
+                for index in addresses.len()..*capacity {
+                    writer.slot.write_element(index, zero);
+                }
+                writer
+                    .value_sink
+                    .record_value(path, || Ok(addresses.as_slice().into()))
+            }
+            BoundLeafKind::Checksum(config) => {
+                let crc = checksum::calculate_crc(prefix, config);
+                self.checksum_values.push(crc);
+                writer
+                    .slot
+                    .write_scalar(crc.to_endian_bytes(self.endianness));
+                writer
+                    .value_sink
+                    .record_value(path, || Ok(u64::from(crc).into()))
+            }
+            BoundLeafKind::Fingerprint(digest) => {
+                writer
+                    .slot
+                    .write_scalar(digest.to_endian_bytes(self.endianness));
+                writer
+                    .value_sink
+                    .record_value(path, || Ok((*digest).into()))
+            }
+        }
+    }
+}
+
+struct LeafWriter<'a, 'b> {
+    slot: Slot<'a>,
+    endianness: Endianness,
+    strict: bool,
+    data_source: Option<&'b dyn DataSource>,
+    value_sink: &'a mut ValueCollector,
+    path: &'a [&'a str],
+}
+
+impl LeafWriter<'_, '_> {
+    fn emit_data_source(
+        &mut self,
+        name: &str,
+        scalar_type: ScalarType,
+        dimensions: LeafDimensions,
+    ) -> Result<(), LayoutError> {
+        let data_source = self.data_source.ok_or_else(|| {
+            LayoutError::MissingDataSheet(format!(
+                "Field '{name}' requires a value from a data source, but none was provided."
+            ))
+        })?;
+        match dimensions {
+            LeafDimensions::Scalar => {
+                let value = data_source.retrieve_single_value(name)?;
+                self.emit_scalar(scalar_type, &value)
+            }
+            LeafDimensions::OneD {
+                len,
+                strict: strict_size,
+            } => {
+                let value = data_source.retrieve_1d_array_or_string(name)?;
+                match &value {
+                    ValueSource::Array(values) => {
+                        check_1d_length(values.len(), len, strict_size)?;
+                        self.emit_1d_array(scalar_type, values)
+                    }
+                    ValueSource::Single(DataValue::Str(text)) => {
+                        check_1d_length(text.len(), len, strict_size)?;
+                        let width = StringWidth::from_scalar(scalar_type).ok_or_else(|| {
+                            LayoutError::DataValueExportFailed(
+                                "Strings should have type u8 or u16.".to_owned(),
+                            )
+                        })?;
+                        self.emit_string(text, width)
+                    }
+                    ValueSource::Single(_) => Err(LayoutError::DataValueExportFailed(
+                        "Array or string expected for a field with size/SIZE.".into(),
+                    )),
+                }
+            }
+            LeafDimensions::TwoD {
+                rows,
+                cols,
+                strict: strict_size,
+            } => {
+                let data = data_source.retrieve_2d_array(name)?;
+                self.emit_2d_array(scalar_type, &data, rows, cols, strict_size)
+            }
+        }
+    }
+
+    fn emit_bitmap(
+        &mut self,
+        width: IntWidth,
+        signed: bool,
+        fields: &[BitmapField],
+    ) -> Result<(), LayoutError> {
+        let mut accumulator: u128 = 0;
+        let mut captured = self.value_sink.enabled().then(Map::new);
+        let mut offset: usize = 0;
+
+        for field in fields {
+            let value = resolve_bitmap_field_value(field, self.data_source)?;
+            let clamped = clamp_bitfield_value(&value, field.bits, signed, self.strict)?;
+
+            let mask = (1u128 << field.bits) - 1;
+            let pattern = (clamped as u128) & mask;
+            accumulator |= pattern << offset;
+
+            if let Some(captured) = &mut captured {
+                let mut key = bitmap_field_key(field, offset);
+                if captured.contains_key(&key) {
+                    key = format!("bits_{offset}_{}", field.bits);
+                    while captured.contains_key(&key) {
+                        key.push('_');
+                    }
+                }
+                captured.insert(key, i128_to_json(clamped)?);
+            }
+
+            offset += field.bits;
+        }
+
+        if let Some(captured) = captured {
+            self.value_sink
+                .record_value(self.path, || Ok(Value::Object(captured)))?;
+        }
+
+        self.slot
+            .write_scalar(encode_int_bits(width, accumulator, self.endianness));
+        Ok(())
+    }
+
+    fn emit_literal(
+        &mut self,
+        scalar_type: ScalarType,
+        literal: &ValidatedLiteral<'_>,
+    ) -> Result<(), LayoutError> {
+        match literal {
+            ValidatedLiteral::Scalar(value) => self.emit_scalar(scalar_type, value),
+            ValidatedLiteral::Array(values) => self.emit_1d_array(scalar_type, values),
+            ValidatedLiteral::String { text, width } => self.emit_string(text, *width),
+        }
+    }
+
+    fn emit_scalar(
+        &mut self,
+        scalar_type: ScalarType,
+        value: &DataValue,
+    ) -> Result<(), LayoutError> {
+        self.slot
+            .write_scalar(value.encode(scalar_type, self.endianness, self.strict)?);
+        self.value_sink
+            .record_value(self.path, || data_value_to_json(value))
+    }
+
+    fn emit_1d_array(
+        &mut self,
+        scalar_type: ScalarType,
+        values: &[DataValue],
+    ) -> Result<(), LayoutError> {
+        for (index, value) in values.iter().enumerate() {
+            let encoded = value.encode(scalar_type, self.endianness, self.strict)?;
+            self.slot.write_element(index, encoded);
+        }
+        self.value_sink
+            .record_value(self.path, || array_to_json(values))
+    }
+
+    fn emit_string(&mut self, text: &str, width: StringWidth) -> Result<(), LayoutError> {
+        match width {
+            StringWidth::U8 if self.slot.abi.array_stride == 1 => {
+                self.slot.bytes[..text.len()].copy_from_slice(text.as_bytes());
+            }
+            StringWidth::U8 => {
+                for (index, byte) in text.bytes().enumerate() {
+                    self.slot
+                        .write_element(index, byte.to_endian_bytes(self.endianness));
+                }
+            }
+            StringWidth::U16 => {
+                for (index, byte) in text.bytes().enumerate() {
+                    self.slot
+                        .write_element(index, u16::from(byte).to_endian_bytes(self.endianness));
+                }
+            }
+        }
+        self.value_sink
+            .record_value(self.path, || Ok(Value::String(text.to_owned())))
+    }
+
+    fn emit_2d_array(
+        &mut self,
+        scalar_type: ScalarType,
+        data: &[Vec<DataValue>],
+        rows: usize,
+        cols: usize,
+        strict_size: bool,
+    ) -> Result<(), LayoutError> {
+        if data.iter().any(|row| row.len() != cols) {
+            return Err(LayoutError::DataValueExportFailed(
+                "2D array column count mismatch.".to_owned(),
+            ));
+        }
+
+        if data.len() > rows {
+            return Err(LayoutError::DataValueExportFailed(
+                "2D array row count greater than defined size.".to_owned(),
+            ));
+        }
+
+        if strict_size && data.len() < rows {
+            return Err(LayoutError::DataValueExportFailed(
+                "2D array row count smaller than defined size (strict SIZE).".to_owned(),
+            ));
+        }
+
+        for (index, value) in data.iter().flatten().enumerate() {
+            let encoded = value.encode(scalar_type, self.endianness, self.strict)?;
+            self.slot.write_element(index, encoded);
+        }
+        self.value_sink
+            .record_value(self.path, || array_2d_to_json(data))
+    }
+}
+
+fn resolve_bitmap_field_value(
+    field: &BitmapField,
+    data_source: Option<&dyn DataSource>,
+) -> Result<DataValue, LayoutError> {
+    match &field.source {
+        BitmapFieldSource::Name(name) => {
+            let Some(ds) = data_source else {
+                return Err(LayoutError::MissingDataSheet(format!(
+                    "Bitmap field '{}' requires a value from a data source, but none was provided.",
+                    name
+                )));
+            };
+            Ok(ds.retrieve_single_value(name)?)
+        }
+        BitmapFieldSource::Value(value) => Ok(value.clone()),
+    }
+}
+
+fn bitmap_field_key(field: &BitmapField, offset: usize) -> String {
+    match &field.source {
+        BitmapFieldSource::Name(name) => name.clone(),
+        BitmapFieldSource::Value(_) => format!("reserved_{}_{}", offset, field.bits),
+    }
+}
+
+fn encode_ref_address(width: RefWidth, address: u64, endianness: Endianness) -> EncodedScalar {
+    match width {
+        RefWidth::U16 => (address as u16).to_endian_bytes(endianness),
+        RefWidth::U32 => (address as u32).to_endian_bytes(endianness),
+        RefWidth::U64 => address.to_endian_bytes(endianness),
+    }
+}
+
+fn encode_int_bits(width: IntWidth, bits: u128, endianness: Endianness) -> EncodedScalar {
+    match width {
+        IntWidth::Bits8 => (bits as u8).to_endian_bytes(endianness),
+        IntWidth::Bits16 => (bits as u16).to_endian_bytes(endianness),
+        IntWidth::Bits32 => (bits as u32).to_endian_bytes(endianness),
+        IntWidth::Bits64 => (bits as u64).to_endian_bytes(endianness),
+    }
+}
+
+/// One leaf's resolved octets in the block buffer, already filled with the
+/// block's padding byte. Anything a leaf does not write stays padding.
+struct Slot<'a> {
+    bytes: &'a mut [u8],
+    abi: ScalarAbi,
+}
+
+impl<'a> Slot<'a> {
+    fn new(bytes: &'a mut [u8], abi: ScalarAbi) -> Self {
+        Self { bytes, abi }
+    }
+
+    fn write_scalar(&mut self, value: EncodedScalar) {
+        self.bytes.copy_from_slice(value.as_bytes());
+    }
+
+    /// Writes array element `index` over its resolved storage size; the stride
+    /// gap after it keeps its padding.
+    fn write_element(&mut self, index: usize, value: EncodedScalar) {
+        let start = index * self.abi.array_stride;
+        self.bytes[start..start + self.abi.storage_size].copy_from_slice(value.as_bytes());
+    }
+}
