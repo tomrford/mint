@@ -1,17 +1,18 @@
 use crate::data::DataSource;
 use crate::data::error::DataError;
 use crate::error::MintError;
+use crate::inspect::{BlockLayout, describe};
 use crate::layout::abi::uniform_address_unit_octets;
 use crate::layout::emit;
 pub use crate::layout::selection::{BlockSelector, NamedLayout};
-use crate::layout::selection::{LayoutSelection, SelectedBlock, SelectionError};
+use crate::layout::selection::{FileSelection, PreparedSelection, SelectedBlock, SelectionError};
 use crate::layout::used_values::ValueCollector;
 use crate::output;
 use crate::output::error::OutputError;
 use crate::output::{DataRange, OutputFormat};
 use rayon::prelude::*;
 use std::ops::Deref;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct BlockStat {
@@ -147,79 +148,125 @@ fn build_from_files<'a, S: Deref<Target = dyn DataSource + 'a>>(
     capture_values: bool,
     load_data_source: impl FnOnce() -> Result<Option<S>, DataError>,
 ) -> Result<BuildArtifact, MintError> {
-    let selection = LayoutSelection::files(blocks)?;
-    build_resolved(&selection, strict, capture_values, load_data_source)
+    let files = FileSelection::load(blocks)?;
+    let prepared = PreparedBuild::from_selection(files.prepare())?;
+    let source = load_data_source()?;
+    prepared.build(
+        source.as_deref(),
+        BuildOptions {
+            strict,
+            capture_values,
+        },
+    )
 }
 
 pub fn build_from_layouts(
     request: BuildFromLayoutsRequest<'_>,
 ) -> Result<BuildArtifact, MintError> {
-    let selection = LayoutSelection::named(&request.layouts, &request.blocks)?;
-    build_resolved(&selection, request.strict, request.capture_values, || {
-        Ok(request.data_source)
-    })
+    PreparedBuild::new(&request.layouts, &request.blocks)?.build(
+        request.data_source,
+        BuildOptions {
+            strict: request.strict,
+            capture_values: request.capture_values,
+        },
+    )
 }
 
-fn build_resolved<'a, S: Deref<Target = dyn DataSource + 'a>>(
-    selection: &LayoutSelection<'_, impl AsRef<[NamedLayout]>>,
-    strict: bool,
-    capture_values: bool,
-    load_data_source: impl FnOnce() -> Result<Option<S>, DataError>,
-) -> Result<BuildArtifact, MintError> {
-    let prepared = selection.prepare().map_err(|error| match error {
-        SelectionError::Layout(error) => error.into(),
-        SelectionError::InBlock {
-            block,
-            layout_file,
-            source,
-        } => MintError::InBlock {
-            block_name: block,
-            layout_file,
-            source: Box::new((*source).into()),
-        },
-    })?;
-    let jobs = prepared.blocks().collect::<Vec<_>>();
-    check_allocations(&jobs)?;
-    let source = load_data_source()?;
-    let data_source = source.as_deref();
-    let mut results = jobs
-        .par_iter()
-        .map(|job| build_single_bytestream(job, data_source, strict, capture_values))
-        .collect::<Result<Vec<_>, _>>()?;
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BuildOptions {
+    /// Reject clamping, truncation and inexact floating-point conversions.
+    pub strict: bool,
+    /// Include the used-values report in the returned artifact.
+    pub capture_values: bool,
+}
 
-    let used_values = if capture_values {
-        Some(take_used_values_report(&mut results)?)
-    } else {
-        None
-    };
+/// Selected blocks with their layouts, static values and allocations resolved.
+/// Borrows the parsed layouts. Data sources are supplied separately for each build.
+pub struct PreparedBuild<'a> {
+    selection: PreparedSelection<'a>,
+}
 
-    let mut stats = BuildStats::new();
-    let ranges = results
-        .into_iter()
-        .map(|result| {
-            stats.add_block(result.stat);
-            result.data_range
+impl<'a> PreparedBuild<'a> {
+    pub fn new(layouts: &'a [NamedLayout], blocks: &[BlockSelector]) -> Result<Self, MintError> {
+        Self::from_selection(PreparedSelection::named(layouts, blocks))
+    }
+
+    fn from_selection(
+        selection: Result<PreparedSelection<'a>, SelectionError>,
+    ) -> Result<Self, MintError> {
+        let selection = selection.map_err(|error| match error {
+            SelectionError::Layout(error) => error.into(),
+            SelectionError::InBlock {
+                block,
+                layout_file,
+                source,
+            } => MintError::InBlock {
+                block_name: block,
+                layout_file,
+                source: Box::new((*source).into()),
+            },
+        })?;
+        check_allocations(&selection)?;
+        Ok(Self { selection })
+    }
+
+    /// Inspect input bindings and storage in selection order, paired with the layout name.
+    pub fn inspect(&self) -> impl ExactSizeIterator<Item = (&Path, BlockLayout<'_>)> {
+        self.selection
+            .blocks()
+            .map(|job| (job.path, describe(job.name, job.plan)))
+    }
+
+    /// Generate a C11 header for these same blocks.
+    pub fn header(&self) -> Result<String, MintError> {
+        crate::header::generate_prepared(&self.selection)
+    }
+
+    /// Emit fresh blocks without retaining any values from previous builds.
+    pub fn build(
+        &self,
+        data_source: Option<&dyn DataSource>,
+        options: BuildOptions,
+    ) -> Result<BuildArtifact, MintError> {
+        let mut results = self
+            .selection
+            .par_blocks()
+            .map(|job| build_single_bytestream(job, data_source, options))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let used_values = if options.capture_values {
+            Some(take_used_values_report(&mut results)?)
+        } else {
+            None
+        };
+
+        let mut stats = BuildStats::new();
+        let ranges = results
+            .into_iter()
+            .map(|result| {
+                stats.add_block(result.stat);
+                result.data_range
+            })
+            .collect();
+
+        Ok(BuildArtifact {
+            ranges,
+            stats,
+            used_values,
         })
-        .collect();
-
-    Ok(BuildArtifact {
-        ranges,
-        stats,
-        used_values,
-    })
+    }
 }
 
 fn build_single_bytestream(
-    job: &SelectedBlock<'_>,
+    job: SelectedBlock<'_>,
     data_source: Option<&dyn DataSource>,
-    strict: bool,
-    capture_values: bool,
+    options: BuildOptions,
 ) -> Result<BlockBuildResult, MintError> {
     let result = (|| {
         let block = job.plan.block;
-        let mut collector = ValueCollector::new(capture_values);
+        let mut collector = ValueCollector::new(options.capture_values);
 
-        let build_output = emit::emit_block(job.plan, data_source, strict, &mut collector)?;
+        let build_output = emit::emit_block(job.plan, data_source, options.strict, &mut collector)?;
 
         // Preparation validates the allocation and emission writes the planned size.
         let data_range =
@@ -249,15 +296,19 @@ fn build_single_bytestream(
     })
 }
 
-fn check_allocations(jobs: &[SelectedBlock<'_>]) -> Result<(), MintError> {
-    uniform_address_unit_octets(jobs.iter().map(|job| job.plan.abi.address_unit_bits()))
-        .map_err(|error| OutputError::AddressRangeError(error.into_message()))?;
+fn check_allocations(selection: &PreparedSelection<'_>) -> Result<(), MintError> {
+    uniform_address_unit_octets(
+        selection
+            .blocks()
+            .map(|job| job.plan.abi.address_unit_bits()),
+    )
+    .map_err(|error| OutputError::AddressRangeError(error.into_message()))?;
 
-    let mut sorted = jobs.iter().collect::<Vec<_>>();
+    let mut sorted = selection.blocks().collect::<Vec<_>>();
     sorted.sort_by_key(|job| job.plan.allocation.start);
     for pair in sorted.windows(2) {
-        let first = pair[0];
-        let second = pair[1];
+        let first = &pair[0];
+        let second = &pair[1];
         let a_start = first.plan.allocation.start;
         let b_start = second.plan.allocation.start;
         let a_end = first.plan.allocation.end;
