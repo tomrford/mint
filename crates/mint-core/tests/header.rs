@@ -186,6 +186,47 @@ fn combined_layouts_require_identical_effective_include_lists() {
 }
 
 #[test]
+fn generated_fields_can_omit_storage_without_reinterpreting_nested_inputs() {
+    let layout = r#"
+[mint]
+abi = "generic-le"
+[mint.checksum.crc32]
+polynomial = 0x04C11DB7
+start = 0xFFFFFFFF
+xor_out = 0xFFFFFFFF
+ref_in = true
+ref_out = true
+
+[config.header]
+start_address = 0
+length = 64
+[config.data]
+meta.checksum = "u32"
+other.fingerprint = "u16[1]"
+schema = { fingerprint = true }
+crc = { checksum = "crc32" }
+
+[manifest.header]
+start_address = 64
+length = 8
+[manifest.data]
+expected = { fingerprint = "config" }
+"#;
+    let header = generate("generated_fields", layout, |path| {
+        vec![BlockSelector::all(path)]
+    });
+    for field in [
+        "uint32_t checksum;",
+        "uint16_t fingerprint[",
+        "uint64_t schema;",
+        "uint32_t crc;",
+        "uint64_t expected;",
+    ] {
+        assert!(header.contains(field), "{header}");
+    }
+}
+
+#[test]
 fn maps_all_scalar_fixed_point_and_storage_types() {
     let header = generate(
         "header-types",

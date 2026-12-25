@@ -89,9 +89,11 @@ magic = { type = "u32", value = 0xCAFE }
 
 Choose at most one of `value`, `const`, `bitmap`, `ref`, `checksum` or `fingerprint`. Only ordinary inputs and fixed `value` fields accept `name` and `default`.
 
+A table containing only `checksum` or `fingerprint` can omit the storage type. A string that names a valid field type always declares a nested input. For example, `meta = { checksum = "u32" }` means `meta.checksum = "u32"`. To select a checksum configuration named `u32`, write `meta = { checksum = "u32", type = "u32" }`. The same rule applies to fingerprint targets.
+
 | Key | Meaning |
 | --- | --- |
-| `type` | Required storage type including any array dimensions |
+| `type` | Storage type including any array dimensions. Required except for the generated fields described above |
 | `value` | Literal scalar, boolean, string or one-dimensional array |
 | `const` | Name of a const |
 | `name` | Data-source lookup key, matched exactly and case-sensitively |
@@ -206,7 +208,7 @@ ref_in = true        # reflect each input byte
 ref_out = true       # reflect the final value before xor_out
 
 [block.data]
-crc = { checksum = "crc32", type = "u32" }
+crc = { checksum = "crc32" }
 ```
 
 Cross-block CRCs and other algorithms belong in a post-processing tool.
@@ -217,10 +219,10 @@ A fingerprint field stores a block's [ABI fingerprint](#abi-fingerprints). It re
 
 ```toml
 [config.data]
-schema = { fingerprint = true, type = "u64" }
+schema = { fingerprint = true }
 
 [manifest.data]
-config_schema = { fingerprint = "config", type = "u64" }
+config_schema = { fingerprint = "config" }
 ```
 
 ## Validation

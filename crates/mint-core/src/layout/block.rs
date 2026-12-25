@@ -1,4 +1,4 @@
-use super::entry::LeafEntry;
+use super::entry::{FieldType, LeafEntry};
 use super::error::LayoutError;
 use super::header::Header;
 use super::settings::MintConfig;
@@ -129,6 +129,24 @@ pub enum Entry {
     Branch(IndexMap<String, Entry>),
 }
 
+fn generated_type(table: &toml::Table) -> Option<&'static str> {
+    if table.len() != 1 {
+        return None;
+    }
+    let (key, value) = table.iter().next()?;
+    let (storage, target) = match (key.as_str(), value) {
+        ("fingerprint", toml::Value::Boolean(_)) => return Some("u64"),
+        ("fingerprint", toml::Value::String(name)) => ("u64", name),
+        ("checksum", toml::Value::String(name)) => ("u32", name),
+        _ => return None,
+    };
+    // Preserve existing fields such as meta.checksum = "u32". TOML gives
+    // dotted paths and inline tables the same representation.
+    FieldType::try_from(target.clone())
+        .is_err()
+        .then_some(storage)
+}
+
 impl<'de> Deserialize<'de> for Entry {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -142,9 +160,12 @@ impl<'de> Deserialize<'de> for Entry {
                 .map(Entry::Leaf)
                 .map_err(D::Error::custom);
         }
-        let toml::Value::Table(table) = value else {
-            return Err(D::Error::custom("expected a scalar type or field table"));
+        let toml::Value::Table(mut table) = value else {
+            return Err(D::Error::custom("expected a type string or field table"));
         };
+        if let Some(storage) = generated_type(&table) {
+            table.insert("type".into(), toml::Value::String(storage.into()));
+        }
         if matches!(table.get("type"), Some(toml::Value::String(_))) {
             return toml::Value::Table(table)
                 .try_into()
