@@ -118,7 +118,7 @@ start_address = 0
 length = 16
 padding = 0xEE
 [block.data]
-first = {{ value = [1, 2, 3], type = "u8", size = 3 }}
+first = {{ value = [1, 2, 3], type = "u8[3]" }}
 checksum_one = {{ checksum = "crc32", type = "u32" }}
 after_checksum = {{ value = 4, type = "u8" }}
 checksum_two = {{ checksum = "crc32", type = "u32" }}
@@ -177,7 +177,7 @@ ref_out = false
 start_address = 0x1000
 length = 12
 [block.data]
-payload = { value = "12345678", type = "u8", SIZE = 8 }
+payload = { value = "12345678", type = "u8[8]", exact_size = true }
 crc = { checksum = "mpeg2", type = "u32" }
 "#,
     )
@@ -346,8 +346,8 @@ length = 8
 padding = 0x00
 [block.data]
 scalar = { name = "ScalarVal", type = "u16" }
-first = { name = "GoodArr", type = "u8", size = 2 }
-second = { name = "GoodArr", type = "u8", size = 2 }
+first = { name = "GoodArr", type = "u8[2]" }
+second = { name = "GoodArr", type = "u8[2]" }
 "#,
     )
     .expect("layout parses");

@@ -135,9 +135,9 @@ impl<'de> Deserialize<'de> for Entry {
         D: Deserializer<'de>,
     {
         let value = toml::Value::deserialize(deserializer)?;
-        if let toml::Value::String(scalar) = value {
-            return scalar
-                .parse()
+        if let toml::Value::String(field_type) = value {
+            return field_type
+                .try_into()
                 .map(LeafEntry::input)
                 .map(Entry::Leaf)
                 .map_err(D::Error::custom);

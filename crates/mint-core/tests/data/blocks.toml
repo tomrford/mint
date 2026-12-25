@@ -16,22 +16,22 @@ padding = 0xC0
 [block.data]
 some.record.value = { value = 0x1234, type = "u32" }
 some.record.value2 = { name = "Value 2", type = "u32" }
-some.record.value3 = { value = "Value 3", type = "u8", size = 10 }
+some.record.value3 = { value = "Value 3", type = "u8[10]" }
 
-device.info.name = { name = "DeviceName", type = "u8", size = 16 }
+device.info.name = { name = "DeviceName", type = "u8[16]" }
 device.info.serial = { name = "SerialNumber", type = "u32" }
 device.info.version.major = { name = "FWVersionMajor", type = "u16" }
 device.info.version.minor = { name = "FWVersionMinor", type = "u16" }
 device.info.version.patch = { name = "FWVersionPatch", type = "u16" }
 
-wifi.ssid = { name = "WiFiSSID", type = "u8", size = 32 }
-wifi.key = { name = "WiFiKey", type = "u8", size = 64 }
-net.ip = { value = [192, 168, 1, 100], type = "u8", size = 4 }
+wifi.ssid = { name = "WiFiSSID", type = "u8[32]" }
+wifi.key = { name = "WiFiKey", type = "u8[64]" }
+net.ip = { value = [192, 168, 1, 100], type = "u8[4]" }
 
-calibration.coefficients = { name = "Coefficients1D", type = "f32", size = 8 }
-calibration.matrix = { name = "CalibrationMatrix", type = "i16", size = [3, 3] }
+calibration.coefficients = { name = "Coefficients1D", type = "f32[8]" }
+calibration.matrix = { name = "CalibrationMatrix", type = "i16[3][3]" }
 
-message = { value = "Hello, world!", type = "u8", size = 16 }
+message = { value = "Hello, world!", type = "u8[16]" }
 magic = { value = 0xDEADBEEF, type = "u32" }
 
 nested.complex.level1.level2.level3.scalar16 = { value = 0x42, type = "u16" }
@@ -40,9 +40,9 @@ nested.complex.level1.level2.level3.array1d = { value = [
     2,
     3,
     4,
-], type = "i16", size = 4 }
+], type = "i16[4]" }
 
-structs.astruct_array = { name = "AStructs", type = "f32", size = [10, 2] }
+structs.astruct_array = { name = "AStructs", type = "f32[10][2]" }
 
 checksum = { checksum = "crc32", type = "u32" }
 
@@ -53,11 +53,11 @@ padding = 0xFF
 
 [simple_block.data]
 device.id = { value = 0x1234, type = "u32" }
-device.name = { value = "TestDevice", type = "u8", size = 16 }
+device.name = { value = "TestDevice", type = "u8[16]" }
 config.enable = { value = true, type = "u8" }
 config.timeout = { value = 5000, type = "u16" }
-network.ip = { value = [192, 168, 1, 100], type = "u8", size = 4 }
+network.ip = { value = [192, 168, 1, 100], type = "u8[4]" }
 constants.pi = { value = 3.14159, type = "f32" }
-array.values = { value = [10, 20, 30, 40, 50], type = "u16", size = 5 }
+array.values = { value = [10, 20, 30, 40, 50], type = "u16[5]" }
 magic = { value = 0xDEADBEEF, type = "u32" }
 checksum = { checksum = "crc32", type = "u32" }

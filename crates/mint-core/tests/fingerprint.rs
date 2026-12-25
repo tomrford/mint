@@ -41,7 +41,7 @@ padding = 0xFF
 
 [first.data]
 alpha = { value = 1, type = "u16" }
-nested.beta = { value = [1, 2], type = "u8", size = 2 }
+nested.beta = { value = [1, 2], type = "u8[2]" }
 flags = { type = "u8", bitmap = [{ bits = 1, value = 0 }, { bits = 7, name = "Mode" }] }
 target = { value = 3, type = "u32" }
 pointer = { ref = "target", type = "u32" }
@@ -60,7 +60,7 @@ padding = 0x00
 
 [renamed.data]
 different = { name = "External", type = "u16" }
-group.items = { value = [8, 9], type = "u8", SIZE = 2 }
+group.items = { value = [8, 9], type = "u8[2]", exact_size = true }
 bits = { type = "u8", bitmap = [{ bits = 1, name = "Enabled" }, { bits = 7, value = 4 }] }
 destination = { const = "renamed.length", type = "u32" }
 address = { ref = "destination", type = "u32" }
@@ -82,7 +82,7 @@ fn type_shape_abi_and_ref_topology_change_the_fingerprint() {
     let scalar = fingerprint_of(&layout_with("value = { value = 1, type = \"u32\" }"));
     let floating = fingerprint_of(&layout_with("value = { value = 1, type = \"f32\" }"));
     let array = fingerprint_of(&layout_with(
-        "value = { value = [1, 2], type = \"u16\", size = 2 }",
+        "value = { value = [1, 2], type = \"u16[2]\" }",
     ));
     let big_endian = fingerprint_of(
         &layout_with("value = { value = 1, type = \"u32\" }")
@@ -118,7 +118,7 @@ fn reflist_fingerprint_tracks_topology_but_not_literal_values_or_underfill() {
             r#"
 target = {{ value = 1, type = "u32" }}
 other = {{ value = 2, type = "u32" }}
-ptrs = {{ ref = {targets}, type = "u32", size = 3 }}
+ptrs = {{ ref = {targets}, type = "u32[3]" }}
 "#
         )))
     };
@@ -130,7 +130,7 @@ ptrs = {{ ref = {targets}, type = "u32", size = 3 }}
         r#"
 target = { value = 1, type = "u32" }
 other = { value = 2, type = "u32" }
-ptrs = { value = [0, 0, 0], type = "u32", size = 3 }
+ptrs = { value = [0, 0, 0], type = "u32[3]" }
 "#,
     ));
 
@@ -367,7 +367,7 @@ abi = "generic-le"
 start_address = 0
 length = 8
 [large.data]
-refs = { ref = [], type = "u64", size = 33554433 }
+refs = { ref = [], type = "u64[33554433]" }
 [small.header]
 start_address = 0
 length = 8

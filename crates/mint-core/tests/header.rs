@@ -225,7 +225,7 @@ uq32_value = { name = "UQ32", type = "uq16.16" }
 uq64_value = { name = "UQ64", type = "uq32.32" }
 target = { value = 1, type = "u8" }
 pointer = { ref = "target", type = "u32" }
-pointers = { ref = ["target", 0], type = "u32", size = 3 }
+pointers = { ref = ["target", 0], type = "u32[3]" }
 checksum = { checksum = "crc32", type = "u32" }
 bitmap = { type = "u64", bitmap = [{ bits = 64, name = "WholeField" }] }
 "#,
@@ -283,7 +283,7 @@ length = 0x100
 [block.data]
 schema = { fingerprint = true, type = "u64" }
 version = { value = 1, type = "u16" }
-payload = { value = [1, 2, 3], type = "u8", size = 3 }
+payload = { value = [1, 2, 3], type = "u8[3]" }
 
 [invalid.header]
 start_address = 0x2000
@@ -314,9 +314,9 @@ length = 0x100
 [first.data]
 outer.inner.value = { value = 1, type = "u32" }
 outer.tail = { value = 2, type = "u16" }
-name = { name = "Name", type = "u8", SIZE = 16 }
-name_padded = { name = "NamePadded", type = "u8", size = 16 }
-matrix = { name = "Matrix", type = "i16", size = [2, 3] }
+name = { name = "Name", type = "u8[16]", exact_size = true }
+name_padded = { name = "NamePadded", type = "u8[16]" }
+matrix = { name = "Matrix", type = "i16[2][3]" }
 
 [second.header]
 start_address = 0x100
@@ -391,8 +391,8 @@ abi = "generic-le"
 start_address = 0
 length = 32
 [block.data]
-fooBar = { name = "One", type = "u8", size = 2 }
-foo_bar = { name = "Two", type = "u8", size = 2 }
+fooBar = { name = "One", type = "u8[2]" }
+foo_bar = { name = "Two", type = "u8[2]" }
 "#,
     );
     assert!(array_collision.contains("both generate macro 'BLOCK_FOO_BAR_LEN'"));
@@ -462,7 +462,7 @@ start_address = 0
 length = 16
 [b.data]
 nested.{member} = {{ value = 3, type = "u8" }}
-x = {{ value = [1, 2], type = "u8", size = 2 }}
+x = {{ value = [1, 2], type = "u8[2]" }}
 "#
             ),
         );

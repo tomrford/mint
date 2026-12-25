@@ -33,7 +33,7 @@ padding = 0xFF
 temperature = { name = "TemperatureMax", type = "u8" }
 value2 = { name = "Value 2", type = "u8", default = 99 }
 flag = { name = "boolean", type = "u8" }
-name = { name = "DeviceName", type = "u8", size = 9 }
+name = { name = "DeviceName", type = "u8[9]" }
 absent = { type = "u8", default = 7 }
 "#,
     );

@@ -15,7 +15,7 @@ length = 0x100
 
 [block.data]
 value = { value = 1, type = "u16" }
-label = { value = "é", type = "u16", size = 5 }
+label = { value = "é", type = "u16[5]" }
 "#,
     );
     let output_path = common::unique_out_path("c28x_stats", "hex");

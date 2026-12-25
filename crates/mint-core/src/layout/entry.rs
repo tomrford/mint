@@ -7,8 +7,7 @@ use serde::{Deserialize, Deserializer};
 const LEAF_SOURCE_KEYS: &[&str] = &["value", "bitmap", "ref", "checksum", "const", "fingerprint"];
 const LEAF_KEYS: &[&str] = &[
     "type",
-    "size",
-    "SIZE",
+    "exact_size",
     "name",
     "default",
     "value",
@@ -25,17 +24,15 @@ const BITMAP_KEYS: &[&str] = &["bits", "name", "value"];
 pub struct LeafEntry {
     pub scalar_type: ScalarType,
     pub size: Option<SizeSource>,
-    strict_size: bool,
+    exact_size: bool,
     pub source: EntrySource,
 }
 
 #[derive(Deserialize)]
 struct RawLeafEntry {
     #[serde(rename = "type")]
-    scalar_type: ScalarType,
-    size: Option<SizeSource>,
-    #[serde(rename = "SIZE")]
-    strict_size: Option<SizeSource>,
+    field_type: FieldType,
+    exact_size: Option<bool>,
     name: Option<String>,
     default: Option<toml::Value>,
     #[serde(flatten)]
@@ -49,11 +46,11 @@ pub struct Input {
 }
 
 impl LeafEntry {
-    pub(super) fn input(scalar_type: ScalarType) -> Self {
+    pub(super) fn input(field_type: FieldType) -> Self {
         Self {
-            scalar_type,
-            size: None,
-            strict_size: false,
+            scalar_type: field_type.scalar,
+            size: field_type.size,
+            exact_size: false,
             source: EntrySource::Input(Input::default()),
         }
     }
@@ -67,16 +64,13 @@ impl<'de> Deserialize<'de> for LeafEntry {
         let table = toml::Table::deserialize(deserializer)?;
         validate_keys::<D::Error>(&table, "leaf", LEAF_KEYS, LEAF_SOURCE_KEYS, false)?;
 
-        if table.contains_key("size") && table.contains_key("SIZE") {
-            return Err(D::Error::custom(
-                "leaf may contain only one size key; found 'size' and 'SIZE'",
-            ));
-        }
-
         let raw: RawLeafEntry = toml::Value::Table(table)
             .try_into()
             .map_err(D::Error::custom)?;
-        let size = raw.size.or(raw.strict_size);
+        let size = raw.field_type.size;
+        if size.is_none() && raw.exact_size.is_some() {
+            return Err(D::Error::custom("exact_size requires an array type"));
+        }
         let source = if raw.source.is_empty() {
             let default = raw
                 .default
@@ -105,16 +99,52 @@ impl<'de> Deserialize<'de> for LeafEntry {
             source
         };
         Ok(Self {
-            scalar_type: raw.scalar_type,
+            scalar_type: raw.field_type.scalar,
             size,
-            strict_size: raw.strict_size.is_some(),
+            exact_size: raw.exact_size.unwrap_or(false),
             source,
         })
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(untagged)]
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct FieldType {
+    scalar: ScalarType,
+    size: Option<SizeSource>,
+}
+
+impl TryFrom<String> for FieldType {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, String> {
+        let invalid = || {
+            format!(
+                "invalid array type '{value}', expected T[N] or T[rows][cols] with decimal dimensions"
+            )
+        };
+        let extent = |part: &str| {
+            let digits = part.strip_suffix(']').ok_or_else(invalid)?;
+            if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            digits.parse::<usize>().map_err(|_| invalid())
+        };
+        let mut parts = value.split('[');
+        let scalar = parts.next().unwrap_or_default().parse()?;
+        let size = match (parts.next(), parts.next(), parts.next()) {
+            (None, _, _) => None,
+            (Some(n), None, _) => Some(SizeSource::OneD(extent(n)?)),
+            (Some(rows), Some(cols), None) => {
+                Some(SizeSource::TwoD([extent(rows)?, extent(cols)?]))
+            }
+            _ => return Err(invalid()),
+        };
+        Ok(Self { scalar, size })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 pub enum SizeSource {
     OneD(usize),
     TwoD([usize; 2]),
@@ -430,7 +460,7 @@ impl LeafEntry {
             ))),
             Some(SizeSource::OneD(len)) => Ok(LeafDimensions::OneD {
                 len,
-                strict: self.strict_size,
+                strict: self.exact_size,
             }),
             Some(SizeSource::TwoD([rows, cols])) if rows == 0 || cols == 0 => Err(
                 LayoutError::InvalidLayout(format!("array '{}' has a zero extent", path.join("."))),
@@ -438,7 +468,7 @@ impl LeafEntry {
             Some(SizeSource::TwoD([rows, cols])) => Ok(LeafDimensions::TwoD {
                 rows,
                 cols,
-                strict: self.strict_size,
+                strict: self.exact_size,
             }),
         }
     }
@@ -469,17 +499,17 @@ impl LeafEntry {
             (RefSource::Scalar(target), None) => ValidatedRef::Scalar { width, target },
             (RefSource::Scalar(_), Some(_)) => {
                 return Err(LayoutError::InvalidLayout(
-                    "size/SIZE keys require a ref list, not a scalar ref.".into(),
+                    "Array dimensions require a ref list, not a scalar ref.".into(),
                 ));
             }
             (RefSource::List(_), None) => {
                 return Err(LayoutError::InvalidLayout(
-                    "Ref list requires a one-dimensional size or SIZE.".into(),
+                    "Ref list requires a one-dimensional array type.".into(),
                 ));
             }
             (RefSource::List(_), Some(SizeSource::TwoD(_))) => {
                 return Err(LayoutError::InvalidLayout(
-                    "Ref list supports only one-dimensional size/SIZE.".into(),
+                    "Ref list supports only one-dimensional array types.".into(),
                 ));
             }
             (RefSource::List(targets), Some(SizeSource::OneD(capacity))) => {
@@ -489,9 +519,9 @@ impl LeafEntry {
                         targets.len()
                     )));
                 }
-                if self.strict_size && targets.len() < capacity {
+                if self.exact_size && targets.len() < capacity {
                     return Err(LayoutError::InvalidLayout(format!(
-                        "Ref list has {} entries, which is smaller than its declared strict SIZE ({capacity}).",
+                        "Ref list has {} entries, which is smaller than its required length ({capacity}).",
                         targets.len()
                     )));
                 }
@@ -524,7 +554,7 @@ impl LeafEntry {
         }
         if self.size.is_some() {
             return Err(LayoutError::InvalidLayout(
-                "size/SIZE keys are forbidden with checksum.".into(),
+                "Array dimensions are invalid for checksum.".into(),
             ));
         }
         if !matches!(self.scalar_type, ScalarType::U32) {
@@ -540,7 +570,7 @@ impl LeafEntry {
     pub fn validate_fingerprint(&self) -> Result<(), LayoutError> {
         if self.size.is_some() {
             return Err(LayoutError::InvalidLayout(
-                "size/SIZE keys are forbidden with fingerprint.".into(),
+                "Array dimensions are invalid for fingerprint.".into(),
             ));
         }
         if !matches!(self.scalar_type, ScalarType::U64) {
@@ -562,7 +592,7 @@ impl LeafEntry {
         }
         if self.size.is_some() {
             return Err(LayoutError::InvalidLayout(
-                "size/SIZE keys are forbidden with bitmap.".into(),
+                "Array dimensions are invalid for bitmap.".into(),
             ));
         }
 

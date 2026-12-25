@@ -74,14 +74,14 @@ Every block also exposes `<block>.start_address` and `<block>.length` as consts 
 
 ## Fields
 
-Each key in `[<block>.data]` is a field path. A scalar type string is shorthand for a table containing just `type`. Both forms look up the exact dotted path relative to the block. For example, `device.version` reads the flat JSON key `"device.version"` or the Excel row of that name. Use the table form for a field named `type` to distinguish it from a type declaration.
+Each key in `[<block>.data]` is a field path. A type string is shorthand for a table containing just `type`. Both forms look up the exact dotted path relative to the block. For example, `device.version` reads the flat JSON key `"device.version"` or the Excel row of that name. Use the table form for a field named `type` to distinguish it from a type declaration.
 
 ```toml
 [config.data]
 device.version = "u16"
 gain = { type = "f32", default = 1.0 }
 serial = { type = "u32", name = "SerialNumber" }
-coefficients = { type = "f32", size = 8, default = [1.0, 0.0] }
+coefficients = { type = "f32[8]", default = [1.0, 0.0] }
 magic = { type = "u32", value = 0xCAFE }
 ```
 
@@ -91,7 +91,7 @@ Choose at most one of `value`, `const`, `bitmap`, `ref`, `checksum` or `fingerpr
 
 | Key | Meaning |
 | --- | --- |
-| `type` | Required storage type |
+| `type` | Required storage type including any array dimensions |
 | `value` | Literal scalar, boolean, string or one-dimensional array |
 | `const` | Name of a const |
 | `name` | Data-source lookup key, matched exactly and case-sensitively |
@@ -100,9 +100,13 @@ Choose at most one of `value`, `const`, `bitmap`, `ref`, `checksum` or `fingerpr
 | `ref` | Address of a field in the same block, or a literal address; an array makes a reflist |
 | `checksum` | Name of a `[mint.checksum.<name>]` configuration |
 | `fingerprint` | `true` for this block's ABI fingerprint, or the name of another block in the file |
-| `size` / `SIZE` | Array or string dimensions: `N` or `[rows, cols]`, each at least 1. Shorter data is padded with `size` and rejected with `SIZE`; longer data is always rejected |
+| `exact_size` | Require an array or string to fill its declared capacity. Defaults to `false` |
 
 ### Types
+
+Append one or two positive decimal dimensions to a scalar type. For example, `samples = "f32[8]"` holds eight elements and `grid = "i16[2][3]"` holds two rows of three. A single-element array such as `u8[1]` still expects an array or string.
+
+Mint 3 removes the `size` and `SIZE` keys. Change `type = "u16", size = 8` to `type = "u16[8]"`. For `SIZE`, also set `exact_size = true`. This length check is independent of numeric conversion mode. Oversized inputs always fail.
 
 - Integers: `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i64` (signed values are two's complement).
 - Floats: `f32`, `f64` (IEEE 754).
@@ -134,20 +138,18 @@ For floating-point inputs, strictness starts with the parsed `f64`. For example,
 
 ### Values, consts and data-source lookups
 
-| Source | Shape | `size` / `SIZE` |
+| Source | Shape | Type |
 | --- | --- | --- |
-| `value`, `const` | scalar or boolean | not allowed |
-| `value`, `const` | string | required, one dimension, type `u8` or `u16` |
-| `value`, `const` | array | required, one dimension |
-| Input or default | scalar | not allowed |
-| Input or default | string or one-dimensional array | required, `N` |
-| Input or default | two-dimensional array | required, `[rows, cols]` |
+| Input, default, value or const | Scalar or boolean | `T` |
+| Input, default, value or const | String | `u8[N]` or `u16[N]` |
+| Input, default, value or const | Array | `T[N]` |
+| Input or default | Matrix | `T[rows][cols]` |
 
-Literal and const arrays accept numbers and booleans. Use a string value for text stored in a `u8` or `u16` array.
+Unused elements and rows take the block's padding byte unless `exact_size = true` requires a full input. Literal and const arrays accept numbers and booleans. Use a string value for text stored in a `u8` or `u16` array.
 
-Two-dimensional inputs and defaults must have exactly `cols` columns in every row. For example, `size = [2, 2], default = [[1, 2]]` pads the second row. `SIZE` rejects missing rows.
+Each supplied matrix row must have exactly `cols` columns. For example, `type = "i16[2][2]", default = [[1, 2]]` pads the second row.
 
-Strings are stored as their UTF-8 bytes, one byte per element, zero-extended to the element width in ABI byte order; `size` counts elements, not characters. mint adds no terminator: unused elements take the `padding` byte. On C28x use `type = "u16"`, which stores one byte per 16-bit word.
+Strings are stored as their UTF-8 bytes, one byte per element, zero-extended to the element width in ABI byte order. Allow one element per UTF-8 byte. Mint adds no terminator. On C28x use `u16[N]`, which stores one byte per 16-bit word.
 
 ```toml
 [block.data]
@@ -155,15 +157,15 @@ device.id = { value = 0x1234, type = "u32" }
 gain = { value = 1.5, type = "uq8.8" }
 voltage = { const = "default_voltage", type = "f32" }
 base = { const = "block.start_address", type = "u32" }
-message = { value = "Hello", type = "u8", size = 16 }
-device.name = { name = "DeviceName", type = "u8", size = 16 }
-coefficients = { name = "Coefficients", type = "f32", size = 4 }
-matrix = { name = "Matrix", type = "i16", SIZE = [2, 2] }
+message = { value = "Hello", type = "u8[16]" }
+device.name = { name = "DeviceName", type = "u8[16]" }
+coefficients = { name = "Coefficients", type = "f32[4]" }
+matrix = { name = "Matrix", type = "i16[2][2]", exact_size = true }
 ```
 
 ### Bitmaps
 
-A bitmap packs sub-fields into one integer field, least significant bit first. Each element has `bits` (at least 1) and exactly one of `name` or `value`. The `bits` must add up to the type's width. The type must be an integer type, not fixed point, and cannot take `size`. Sub-field values use the signedness of the field type.
+A bitmap packs sub-fields into one integer field, least significant bit first. Each element has `bits` (at least 1) and exactly one of `name` or `value`. The `bits` must add up to the type's width. The storage type must be a scalar integer. Sub-field values use the signedness of the field type.
 
 ```toml
 flags = { type = "u16", bitmap = [
@@ -180,20 +182,20 @@ A ref stores an absolute address in a `u16`, `u32` or `u64` field, and every add
 
 - A string target is a field path in the same block, rooted at `<block>.data`. It can name a leaf or a branch (the branch's aligned start) and can point forwards or backwards. It is stored as `start_address + offset_octets / address_unit_octets`. Cross-block paths are not supported.
 - An unsigned integer target is stored as written, already in target address units (on C28x a word address). Use `0` for a null address. mint cannot check, rebase or fingerprint what a nonzero literal points at.
-- A scalar ref takes one target and no `size`. A reflist takes an array mixing both kinds and a one-dimensional `size` or `SIZE`. Extra entries are rejected; `size` fills missing entries with zero addresses (not the padding byte) and `SIZE` rejects them.
+- A scalar ref takes one target. A reflist uses a one-dimensional array type and can mix paths and literal addresses. Missing entries use zero addresses regardless of the padding byte. Set `exact_size = true` to require a full list.
 - Conversion modes do not affect refs. The `--export-json` report lists a scalar ref's address and a reflist's supplied addresses, without zero fill.
 
 ```toml
-table.entries = { name = "TableEntries", type = "u16", size = 32 }
+table.entries = { name = "TableEntries", type = "u16[32]" }
 table.count = { name = "TableCount", type = "u16" }
 table_ptr = { ref = "table", type = "u32" }
 peripheral = { ref = 0x40001000, type = "u32" }
-ptrs = { ref = ["table", 0, "table.count", 0x40001000], type = "u32", size = 8 }
+ptrs = { ref = ["table", 0, "table.count", 0x40001000], type = "u32[8]" }
 ```
 
 ### Checksums
 
-A checksum field stores a CRC-32 of every byte of the block's data before it, including alignment padding and earlier checksum fields. It must be `u32`, needs at least one byte before it and takes no `size`. Each configuration needs all five keys:
+A checksum field stores a CRC-32 of every byte of the block's data before it, including alignment padding and earlier checksum fields. It requires a scalar `u32` and at least one preceding byte. Each configuration needs all five keys.
 
 ```toml
 [mint.checksum.crc32]
@@ -211,7 +213,7 @@ Cross-block CRCs and other algorithms belong in a post-processing tool.
 
 ### Fingerprint fields
 
-A fingerprint field stores a block's [ABI fingerprint](#abi-fingerprints). It must be `u64` and takes no `size`. `fingerprint = true` names the containing block; a string names another block in the same file, which needs no fingerprint field of its own.
+A fingerprint field stores a block's [ABI fingerprint](#abi-fingerprints). It requires a scalar `u64`. `fingerprint = true` names the containing block; a string names another block in the same file, which needs no fingerprint field of its own.
 
 ```toml
 [config.data]
