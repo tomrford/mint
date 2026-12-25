@@ -77,7 +77,7 @@
           };
           abi-generic-be = armProbe "generic-be" ["-mbig-endian" "-DMINT_EXPECT_BIG_ENDIAN"];
           abi-ti-c28x-eabi = pkgs.runCommand "mint-abi-ti-c28x-eabi" {} ''
-            ${generateAbiHeaders "ti-c28x-eabi" "--replace-fail 'type = \"u8\"' 'type = \"u16\"'"}
+            ${generateAbiHeaders "ti-c28x-eabi" "--replace-fail 'type = \"u8[' 'type = \"u16['"}
             ${pkgs.c2000-cgt}/bin/cl2000 --abi=eabi --c11 --compile_only --quiet \
               --define=MINT_TI_C28X --include_path=${pkgs.c2000-cgt}/include --include_path=. --output_file=probe.obj \
               ${./tests/abi/compiler-probe.c}
