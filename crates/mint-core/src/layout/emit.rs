@@ -231,7 +231,7 @@ impl LeafWriter<'_, '_> {
                     self.emit_string(text, width)
                 }
                 ValueSource::Single(_) => Err(LayoutError::DataValueExportFailed(
-                    "Array or string expected for a field with size/SIZE.".into(),
+                    "Array or string expected for a one-dimensional array field.".into(),
                 )),
             },
             (LeafDimensions::TwoD { rows, cols, strict }, InputValue::TwoD(data)) => {

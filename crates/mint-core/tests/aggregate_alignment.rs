@@ -77,7 +77,7 @@ fn tricore_uses_four_byte_alignment_and_eight_byte_array_stride_for_u64() {
         r#"
 word = { value = 0x44332211, type = "u32" }
 wide = { value = 0x7766554433221100, type = "u64" }
-values = { value = [1, 2], type = "u64", size = 2 }
+values = { value = [1, 2], type = "u64[2]" }
 tail = { value = 0xAA55, type = "u16" }
 "#,
     );

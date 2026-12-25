@@ -121,7 +121,7 @@ exact.float_to_i16 = { value = 42.0, type = "i16" }
 exact.int_to_f32 = { value = 16777216, type = "f32" }
 bools.true_flag = { value = true, type = "u8" }
 bools.false_flag = { value = false, type = "u8" }
-bools.array_flags = { value = [true, false, true], type = "u8", size = 3 }
+bools.array_flags = { value = [true, false, true], type = "u8[3]" }
 "#,
         ConversionMode::Strict,
         None,
@@ -195,8 +195,8 @@ start_address = 0
 length = 64
 [block.data]
 gain = { type = "f32", default = 3.3 }
-samples = { type = "f32", value = [16777217, 1], size = 2 }
-grid = { type = "uq8.8", size = [1, 2] }
+samples = { type = "f32[2]", value = [16777217, 1] }
+grid = { type = "uq8.8[1][2]" }
 "#,
     );
     let source = JsonDataSource::from_str(
@@ -236,7 +236,7 @@ abi = "generic-le"
 start_address = 0
 length = 64
 [block.data]
-counts = { type = "u8", value = [300, 1.5], size = 2 }
+counts = { type = "u8[2]", value = [300, 1.5] }
 limit = { type = "uq64.0", value = 1e30 }
 ratio = { type = "uq0.64", value = 1.0 }
 "#,

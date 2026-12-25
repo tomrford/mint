@@ -60,16 +60,16 @@ length = 32
 [sample.data]
 tag = { type = "u8", value = 255 }
 count = { type = "u32", value = 0xFFFFFFFF }
-items = { type = "u8", size = 5, default = [255,255] }
+items = { type = "u8[5]", default = [255,255] }
 
 [other.header]
 start_address = 32
 length = 96
 [other.data]
-grid = { type = "u16", size = [2,2], default = [[1,2]] }
-links = { type = "u32", size = 2, ref = [0] }
-label = { type = "u16", size = 4, value = "é" }
-bytes = { type = "u8", size = 4, value = [255] }
+grid = { type = "u16[2][2]", default = [[1,2]] }
+links = { type = "u32[2]", ref = [0] }
+label = { type = "u16[4]", value = "é" }
+bytes = { type = "u8[4]", value = [255] }
 "#,
     )
     .unwrap();
@@ -128,7 +128,7 @@ length = 8
 
 [block.data]
 first = { value = 0x1234, type = "u16" }
-label = { value = "OK", type = "u16", size = 2 }
+label = { value = "OK", type = "u16[2]" }
 second = { value = 0x5678, type = "u16" }
 "#,
     )
@@ -220,7 +220,7 @@ start_address = 0
 length = 6
 
 [block.data]
-label = {{ value = "Aé", type = "u16", size = 3 }}
+label = {{ value = "Aé", type = "u16[3]" }}
 "#
         );
         let config = layout::parse_toml_layout(&source).expect("layout string should parse");

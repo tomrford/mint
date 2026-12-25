@@ -34,8 +34,8 @@ fn consts_reuse_value_source_shapes() {
 magic = { const = "magic", type = "u32" }
 enabled = { const = "enabled", type = "u8" }
 voltage = { const = "voltage", type = "f32" }
-label = { const = "label", type = "u8", size = 4 }
-octets = { const = "octets", type = "u8", size = 4 }
+label = { const = "label", type = "u8[4]" }
+octets = { const = "octets", type = "u8[4]" }
 base = { const = "block.start_address", type = "u32" }
 len = { const = "block.length", type = "u32" }
 "#,

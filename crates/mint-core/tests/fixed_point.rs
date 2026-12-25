@@ -19,7 +19,7 @@ padding = 0x00
 gain = { value = 1.5, type = "uq8.8" }
 round_up = { value = 0.005859375, type = "uq8.8" }
 round_even = { value = 0.009765625, type = "uq8.8" }
-samples = { value = [0.5, 1.0], type = "uq8.8", size = 2 }
+samples = { value = [0.5, 1.0], type = "uq8.8[2]" }
 "#;
 
     let path = common::write_layout_file("fixed-point-literals", layout);
@@ -68,7 +68,7 @@ padding = 0x00
 
 [block.data]
 ratio = { name = "Ratio", type = "uq0.16" }
-grid = { name = "Grid", type = "uq8.8", size = [2, 2] }
+grid = { name = "Grid", type = "uq8.8[2][2]" }
 "#;
 
     let path = common::write_layout_file("fixed-point-json", layout);
@@ -164,7 +164,7 @@ length = 0x40
 [config.data]
 ratio = { value = 1.5, type = "uq8.8" }
 phase = { name = "Phase", type = "uq0.16" }
-samples = { value = [0.5, 1.0], type = "uq8.8", size = 2 }
+samples = { value = [0.5, 1.0], type = "uq8.8[2]" }
 "#;
 
     let layout_path = common::write_layout_file("fixed-point-export", layout);

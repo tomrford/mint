@@ -29,7 +29,7 @@ Integer fields retain their full precision in the JSON file. A JavaScript reader
 
 Bitmap keys use source names or `reserved_<bit offset>_<bits>` for literals. When a key repeats, the later sub-field uses `bits_<bit offset>_<bits>`, with underscores appended as needed to make it unique.
 
-`--stats` shows the space breakdown for the whole build and each block, with address ranges in target units and computed checksums. A build splits field capacity into **data** and **unused capacity**. Data includes defaults, literals and generated values, even when they match the padding byte. Unused capacity counts unfilled array elements, string slots, matrix rows and zero-filled reflist slots. For example, four bytes in a `u8` string with `size = 100` leave 96 bytes unused. With `SIZE = 100`, the same input fails the length check.
+`--stats` shows the space breakdown for the whole build and each block, with address ranges in target units and computed checksums. A build splits field capacity into **data** and **unused capacity**. Data includes defaults, literals and generated values, even when they match the padding byte. Unused capacity counts unfilled array elements, string slots, matrix rows and zero-filled reflist slots. For example, four bytes in a `u8[100]` string leave 96 bytes unused. With `exact_size = true`, the same input fails the length check.
 
 **Space reserved** is the reserved size divided by the allocation. **Utilisation** is the data size divided by the allocation. Build percentages use the sums across all selected blocks.
 

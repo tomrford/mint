@@ -418,7 +418,7 @@ pub(crate) fn check_matrix(
 
     if strict_size && data.len() < rows {
         return Err(LayoutError::DataValueExportFailed(
-            "2D array row count smaller than defined size (strict SIZE).".to_owned(),
+            "2D array row count smaller than defined size (exact_size = true).".to_owned(),
         ));
     }
 
@@ -433,7 +433,7 @@ pub(crate) fn check_1d_length(length: usize, size: usize, strict: bool) -> Resul
     }
     if strict && length < size {
         return Err(LayoutError::DataValueExportFailed(
-            "Array/string is smaller than defined size (strict SIZE).".to_owned(),
+            "Array/string is smaller than defined size (exact_size = true).".to_owned(),
         ));
     }
     Ok(())
@@ -780,9 +780,11 @@ fn validate_default(
     dimensions: LeafDimensions,
 ) -> Result<(), LayoutError> {
     match (dimensions, value) {
-        (LeafDimensions::Scalar, InputValue::Scalar(DataValue::Str(_))) => Err(
-            LayoutError::InvalidLayout("String default requires size or SIZE.".into()),
-        ),
+        (LeafDimensions::Scalar, InputValue::Scalar(DataValue::Str(_))) => {
+            Err(LayoutError::InvalidLayout(
+                "String default requires a one-dimensional array type.".into(),
+            ))
+        }
         (LeafDimensions::Scalar, InputValue::Scalar(_)) => Ok(()),
         (LeafDimensions::OneD { .. }, InputValue::OneD(value)) => {
             validate_literal(scalar_type, dimensions, "default", Cow::Borrowed(value)).map(drop)
@@ -817,10 +819,10 @@ fn validate_literal<'a>(
             "2D arrays within the layout file are not supported.".to_owned(),
         )),
         (LeafDimensions::Scalar, SplitValue::Str(_)) => Err(LayoutError::InvalidLayout(format!(
-            "String {kind} requires size or SIZE; add a size of at least its byte length."
+            "String {kind} requires a one-dimensional array type. Use u8[N] or u16[N] with room for all UTF-8 bytes."
         ))),
         (LeafDimensions::Scalar, SplitValue::Array(_)) => Err(LayoutError::InvalidLayout(format!(
-            "Array {kind} requires size or SIZE; add a size of at least its length."
+            "Array {kind} requires a one-dimensional array type. Use an extent at least as large as the array."
         ))),
         (LeafDimensions::Scalar, SplitValue::Scalar(scalar)) => {
             Ok(ValidatedLiteral::Scalar(scalar))
@@ -834,7 +836,7 @@ fn validate_literal<'a>(
         }
         (LeafDimensions::OneD { .. }, SplitValue::Scalar(_)) => {
             Err(LayoutError::InvalidLayout(format!(
-                "size/SIZE keys are forbidden with scalar {kind}; remove size/SIZE or use an array or string {kind}."
+                "Array dimensions are invalid for scalar {kind}. Remove the dimensions or use an array or string {kind}."
             )))
         }
         (LeafDimensions::OneD { len, strict }, SplitValue::Array(values)) => {

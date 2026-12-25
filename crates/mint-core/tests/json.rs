@@ -65,8 +65,8 @@ temperature = { name = "TemperatureMax", type = "u8" }
 value2 = { name = "Value 2", type = "u8" }
 flag = { name = "boolean", type = "u8" }
 debug = { name = "debugMode", type = "u8" }
-label = { name = "Label", type = "u8", size = 6 }
-samples = { name = "Samples", type = "u8", size = 3 }
+label = { name = "Label", type = "u8[6]" }
+samples = { name = "Samples", type = "u8[3]" }
 "#,
     );
     let bytes = common::build_block(&path, "block", ConversionMode::Strict, Some(&source))
@@ -94,9 +94,9 @@ level = { type = "u8" }
 gain = { type = "u8", name = "Gain", default = 42 }
 other = { type = "u8", name = "Gain", default = 17 }
 magic = { type = "u8", name = "Gain", value = 9, default = 3 }
-label = { type = "u8", size = 2, default = "hi" }
-samples = { type = "u8", size = 2, default = [5] }
-matrix = { type = "u8", size = [2,2], default = [[6,7]] }
+label = { type = "u8[2]", default = "hi" }
+samples = { type = "u8[2]", default = [5] }
+matrix = { type = "u8[2][2]", default = [[6,7]] }
 "#,
     );
     let data = r#"{"Edit":{"device.version":1,"version":8,"level":2,"gain":4,"Gain":null,"label":"","samples":[]},"Base":{"Gain":0}}"#;
@@ -119,7 +119,7 @@ fn defaults_build_without_data_but_do_not_hide_bad_edits() {
     let path = layout(
         r#"
 gain = { type = "u8", default = 8 }
-samples = { type = "u8", SIZE = 2, default = [4,5] }
+samples = { type = "u8[2]", exact_size = true, default = [4,5] }
 "#,
     );
     let (bytes, report) =

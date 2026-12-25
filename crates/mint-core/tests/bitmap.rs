@@ -121,10 +121,10 @@ fn bitmap_validation_rejects_invalid_shapes() {
         ),
         (
             "size-key",
-            r#"field = { type = "u8", size = 2, bitmap = [
+            r#"field = { type = "u8[2]", bitmap = [
     { bits = 8, value = 0 },
 ] }"#,
-            "size/SIZE keys are forbidden with bitmap.",
+            "Array dimensions are invalid for bitmap.",
         ),
         (
             "field-wider-than-storage",

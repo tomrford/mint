@@ -160,7 +160,7 @@ start_address = 0x1000
 length = 64
 [settings.data]
 version = { type = "u16", value = 1 }
-cal.samples = { type = "u64", name = "Samples", size = 2 }
+cal.samples = { type = "u64[2]", name = "Samples" }
 cal.status = { type = "u16", value = 0 }
 [other.header]
 start_address = 0x2000
@@ -224,7 +224,7 @@ start_address = 0x2000
 length = 0x20
 
 [data.data]
-value = { value = [1, 2], type = "u16", size = 2 }
+value = { value = [1, 2], type = "u16[2]" }
 "#,
     );
     let one = mint_command()

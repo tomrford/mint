@@ -64,7 +64,7 @@ length = 0x100
 [config.data]
 schema = { fingerprint = true, type = "u64" }
 device.id = { value = 0x1234, type = "u32" }
-device.name = { name = "DeviceName", type = "u8", size = 16 }
+device.name = { name = "DeviceName", type = "u8[16]" }
 gain = { value = 1.5, type = "uq8.8" }
 ```
 
