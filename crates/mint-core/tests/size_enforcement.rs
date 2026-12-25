@@ -366,14 +366,18 @@ matrix = { name = "CalibrationMatrix", type = "i16[5][3]", exact_size = true }
 }
 
 #[test]
-fn legacy_size_keys_require_migration() {
-    for keys in ["size = 5", "SIZE = 5", "size = 5, SIZE = 10"] {
+fn removed_size_keys_are_unknown_fields() {
+    for (keys, unknown) in [
+        ("size = 5", "'size'"),
+        ("SIZE = 5", "'SIZE'"),
+        ("size = 5, SIZE = 10", "'size', 'SIZE'"),
+    ] {
         let layout = literal_layout(&format!(r#"values = {{ type = "u16", {keys} }}"#));
         let error = mint_core::layout::parse_toml_layout(&layout)
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("size") && error.contains("SIZE") && error.contains("type"),
+            error.contains("unknown leaf key") && error.contains(unknown),
             "{error}"
         );
     }

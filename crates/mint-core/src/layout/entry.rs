@@ -62,11 +62,6 @@ impl<'de> Deserialize<'de> for LeafEntry {
         D: Deserializer<'de>,
     {
         let table = toml::Table::deserialize(deserializer)?;
-        if table.contains_key("size") || table.contains_key("SIZE") {
-            return Err(D::Error::custom(
-                "move size into the type (e.g. u16[8] or u16[2][4]). For SIZE also set exact_size = true",
-            ));
-        }
         validate_keys::<D::Error>(&table, "leaf", LEAF_KEYS, LEAF_SOURCE_KEYS, false)?;
 
         let raw: RawLeafEntry = toml::Value::Table(table)
