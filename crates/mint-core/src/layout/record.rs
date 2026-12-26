@@ -44,6 +44,7 @@ pub(crate) struct Record {
     pub alignment: usize,
     pub capacity: usize,
     pub tail_padding: usize,
+    depth: usize,
 }
 
 #[derive(Debug)]
@@ -82,6 +83,10 @@ pub(super) fn resolve(mut declarations: toml::Table, abi: Abi) -> Result<Types, 
     Ok(types)
 }
 
+// Flat TOML type declarations can still form a deep chain of by-value C types.
+// Bound recursion both while resolving forward references and when reusing cached types.
+const MAX_RECORD_DEPTH: usize = 64;
+
 fn resolve_type(
     name: &str,
     pending: &mut toml::Table,
@@ -93,6 +98,11 @@ fn resolve_type(
         return Ok(Arc::clone(record));
     }
     validate_type_name(name)?;
+    if stack.len() >= MAX_RECORD_DEPTH {
+        return Err(format!(
+            "'{name}' exceeds the limit of {MAX_RECORD_DEPTH} nested records"
+        ));
+    }
     if stack.iter().any(|part| part == name) {
         return Err(format!(
             "recursive record declaration: {} -> {name}",
@@ -110,6 +120,7 @@ fn resolve_type(
     let mut cursor = 0;
     let mut alignment = 1;
     let mut capacity = 0;
+    let mut depth = 1;
     for (key, value) in fields {
         validate_c_identifier(&key, IdentifierKind::Field)?;
         let type_name = value
@@ -123,7 +134,12 @@ fn resolve_type(
                 return Err(format!("'{name}.{key}' can only declare a record type"));
             }
             let record = Shape::new(resolve_type(target, pending, types, abi, stack)?, size)?;
-            capacity += record.capacity;
+            depth = depth.max(1 + record.element.depth);
+            if depth > MAX_RECORD_DEPTH {
+                return Err(format!(
+                    "'{name}' exceeds the limit of {MAX_RECORD_DEPTH} nested records"
+                ));
+            }
             Kind::Record(record)
         } else {
             let entry: Entry = value
@@ -147,8 +163,6 @@ fn resolve_type(
                 resolved::validate_default(value, field.scalar_type, field.dimensions)
                     .map_err(|e| format!("member '{name}.{key}': {e}"))?;
             }
-            capacity += resolved::element_count(field.dimensions).map_err(|e| e.to_string())?
-                * field.scalar_abi.storage_size;
             Kind::Scalar(field)
         };
         let coords = kind.coordinates(0);
@@ -159,6 +173,10 @@ fn resolve_type(
             .checked_add(coords.size)
             .filter(|n| *n <= super::MAX_RESOLVED_BLOCK_SIZE)
             .ok_or_else(|| format!("record '{name}' exceeds the block size limit"))?;
+        capacity += match &kind {
+            Kind::Scalar(field) => field.capacity().map_err(|e| e.to_string())?,
+            Kind::Record(shape) => shape.capacity,
+        };
         members.insert(key, Member { offset, kind });
     }
     if cursor > 1 {
@@ -173,6 +191,7 @@ fn resolve_type(
         alignment,
         capacity,
         tail_padding: size - cursor,
+        depth,
     });
     stack.pop();
     types.insert(name.to_owned(), Arc::clone(&record));
@@ -199,6 +218,7 @@ impl Instance {
         record: &Arc<Record>,
         size: Option<SizeSource>,
         table: Option<toml::Table>,
+        path: &mut String,
     ) -> Result<Self, String> {
         let raw: Option<RawInstance> = table
             .map(|t| toml::Value::Table(t).try_into())
@@ -207,7 +227,7 @@ impl Instance {
         let record = Shape::new(Arc::clone(record), size)?;
         let binding = match raw.map(|r| (r.bind, r.bind_columns)).unwrap_or_default() {
             (Some(_), Some(_)) => return Err("choose either bind or bind_columns".into()),
-            (Some(fields), None) => record.bind(fields)?,
+            (Some(fields), None) => record.bind(fields, path)?,
             (None, Some(columns)) => record.bind_columns(columns)?,
             (None, None) => Binding::Implicit,
         };
@@ -226,7 +246,7 @@ pub(crate) enum Binding {
 }
 
 impl Binding {
-    pub fn member(&self, index: usize) -> &Self {
+    fn member(&self, index: usize) -> &Self {
         match self {
             Self::Fields(fields) => &fields[index],
             Self::Implicit => self,
@@ -244,20 +264,23 @@ struct ScalarBinding {
 }
 
 impl Record {
-    fn bind(&self, mut fields: toml::Table) -> Result<Binding, String> {
+    fn bind(&self, mut fields: toml::Table, path: &mut String) -> Result<Binding, String> {
         if let Some(extra) = fields.keys().find(|k| !self.members.contains_key(*k)) {
             return Err(format!("unknown binding '{extra}' for '{}'", self.name));
         }
         let mut bindings = Vec::with_capacity(self.members.len());
         for (key, member) in &self.members {
+            let parent = path.len();
+            path.push('.');
+            path.push_str(key);
             let value = fields
                 .remove(key)
                 .ok_or_else(|| format!("missing binding '{key}' for '{}'", self.name))?;
             let binding = match &member.kind {
-                Kind::Record(record) => record.bind(value),
+                Kind::Record(record) => record.bind(value, path),
                 Kind::Scalar(field) => bind_scalar(field, value),
-            }
-            .map_err(|e| format!("binding '{}.{key}': {e}", self.name))?;
+            }?;
+            path.truncate(parent);
             bindings.push(binding);
         }
         Ok(Binding::Fields(bindings))
@@ -346,8 +369,13 @@ impl Shape {
         let len = self.len.ok_or("bind_columns requires a record array")?;
         let mut fields = Vec::with_capacity(self.element.members.len());
         for (key, member) in &self.element.members {
-            if !matches!(&member.kind,Kind::Scalar(leaf) if matches!(leaf.dimensions,resolved::LeafDimensions::Scalar))
-            {
+            if !matches!(
+                &member.kind,
+                Kind::Scalar(LayoutLeaf {
+                    dimensions: resolved::LeafDimensions::Scalar,
+                    ..
+                })
+            ) {
                 return Err(format!(
                     "bind_columns requires scalar members, but '{}.{key}' is an aggregate",
                     self.element.name
@@ -364,9 +392,9 @@ impl Shape {
         Ok(Binding::Fields(fields))
     }
 
-    fn bind(&self, value: toml::Value) -> Result<Binding, String> {
+    fn bind(&self, value: toml::Value, path: &mut String) -> Result<Binding, String> {
         match (self.len, value) {
-            (None, toml::Value::Table(fields)) => self.element.bind(fields),
+            (None, toml::Value::Table(fields)) => self.element.bind(fields, path),
             (None, _) => Err(format!("'{}' expects one binding table", self.element.name)),
             (Some(n), toml::Value::Array(rows)) if rows.len() == n => rows
                 .into_iter()
@@ -375,12 +403,18 @@ impl Shape {
                     let toml::Value::Table(fields) = row else {
                         return Err(format!("expected a binding table at row {i}"));
                     };
-                    self.element
-                        .bind(fields)
-                        .map_err(|e| format!("row {i}: {e}"))
+                    use std::fmt::Write as _;
+                    let parent = path.len();
+                    let _ = write!(path, "[{i}]");
+                    let row = self.element.bind(fields, path)?;
+                    path.truncate(parent);
+                    Ok(row)
                 })
                 .collect::<Result<_, _>>()
                 .map(Binding::Rows),
+            (Some(n), toml::Value::Array(rows)) => {
+                Err(format!("expected {n} binding tables, got {}", rows.len()))
+            }
             (Some(n), _) => Err(format!(
                 "'{}[{n}]' expects {n} binding tables",
                 self.element.name

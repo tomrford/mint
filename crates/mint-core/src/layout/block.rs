@@ -194,10 +194,22 @@ impl<'de> Deserialize<'de> for Entry {
 
 impl Entry {
     fn parse(value: toml::Value, types: &Types) -> Result<Self, String> {
+        let mut path = String::new();
+        Self::parse_at(value, types, &mut path).map_err(|e| {
+            if path.is_empty() {
+                e
+            } else {
+                format!("in data field '{path}': {e}")
+            }
+        })
+    }
+
+    // Restore the parent path on success. On failure keep the offending field and row.
+    fn parse_at(value: toml::Value, types: &Types, path: &mut String) -> Result<Self, String> {
         if let toml::Value::String(field_type) = value {
             let (base, size) = split_dimensions(&field_type)?;
             if let Some(record) = types.get(base) {
-                return Instance::new(record, size, None).map(Entry::Record);
+                return Instance::new(record, size, None, path).map(Entry::Record);
             }
             return field_type.try_into().map(LeafEntry::input).map(Entry::Leaf);
         }
@@ -207,7 +219,7 @@ impl Entry {
         if let Some(toml::Value::String(name)) = table.get("type") {
             let (base, size) = split_dimensions(name)?;
             if let Some(record) = types.get(base) {
-                return Instance::new(record, size, Some(table)).map(Entry::Record);
+                return Instance::new(record, size, Some(table), path).map(Entry::Record);
             }
             return toml::Value::Table(table)
                 .try_into()
@@ -218,8 +230,13 @@ impl Entry {
         let mut branch = IndexMap::with_capacity(table.len());
         for (name, value) in table {
             super::validate_c_identifier(&name, super::IdentifierKind::Field)?;
-            let entry = Self::parse(value, types)
-                .map_err(|error| format!("in data field '{name}': {error}"))?;
+            let parent = path.len();
+            if parent != 0 {
+                path.push('.');
+            }
+            path.push_str(&name);
+            let entry = Self::parse_at(value, types, path)?;
+            path.truncate(parent);
             branch.insert(name, entry);
         }
         Ok(Entry::Branch(branch))

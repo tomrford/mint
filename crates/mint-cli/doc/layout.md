@@ -1,5 +1,5 @@
 # Layout files
-A record can contain another record declared anywhere in the same file. Bind its members with a nested table. Recursive types are invalid because every member occupies space inside its parent.
+A record can contain another record declared anywhere in the same file. Bind its members with a nested table. Each member occupies space inside its parent. Mint rejects recursive types and limits nesting to 64 named records.
 
 ```toml
 [mint.types.axle_t]
@@ -160,6 +160,21 @@ channels = { type = "calibration_t[2]", bind = [
 ```
 
 The record count is exact. Even `calibration_t[1]` takes one table inside `bind = [...]`. A nested record array uses an array of tables under its member name.
+
+For longer mappings, TOML's array of tables lets each row occupy a section. This example uses the `axle_t` type above.
+
+```toml
+[config.data.axles]
+type = "axle_t[2]"
+
+[[config.data.axles.bind]]
+left  = { gain = "Front left gain",  offset = "Front left offset" }
+right = { gain = "Front right gain", offset = "Front right offset" }
+
+[[config.data.axles.bind]]
+left  = { gain = "Rear left gain",  offset = "Rear left offset" }
+right = { gain = "Rear right gain", offset = "Rear right offset" }
+```
 
 For records with scalar members, use `bind_columns` instead when the source provides one array per member.
 

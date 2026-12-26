@@ -7,3 +7,17 @@ length = 0x100
 word = { value = 1, type = "u32" }
 nested.wide = { value = 2, type = "u64" }
 nested.tail = { value = 3, type = "u32" }
+
+[mint.types.gains_t]
+kp = "f32"
+ki = "i16"
+
+[mint.types.axis_t]
+current = "gains_t"
+speed = "gains_t"
+
+[controls.header]
+start_address = 0x100
+length = 0x100
+[controls.data]
+axes = "axis_t[2]"

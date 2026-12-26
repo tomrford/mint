@@ -309,3 +309,40 @@ fn a_single_record_array_still_requires_one_row_or_a_full_column() {
         &[42, 0, 0, 0, 253, 255]
     );
 }
+
+#[test]
+fn missing_nested_binding_reports_the_indexed_input_path() {
+    let toml = r#"
+[mint]
+abi = "generic-le"
+[mint.types.gains_t]
+kp = "f32"
+ki = "i16"
+[mint.types.axis_t]
+speed = "gains_t"
+[config.header]
+start_address = 0x8000
+length = 64
+[config.data.axes]
+type = "axis_t[2]"
+[[config.data.axes.bind]]
+speed = { kp = "Left P", ki = "Left I" }
+[[config.data.axes.bind]]
+speed = { kp = "Right P" }
+"#;
+    let err = layout::parse_toml_layout(toml).unwrap_err().to_string();
+    assert!(err.contains("axes[1].speed.ki"), "{err}");
+}
+
+#[test]
+fn oversized_record_members_are_rejected_before_building() {
+    let bad = LAYOUT.replace(
+        "limits = \"u16[2]\"",
+        &format!("limits = \"u8[{}]\"", usize::MAX),
+    );
+    let error = layout::parse_toml_layout(&bad).unwrap_err().to_string();
+    assert!(
+        error.contains("calibration_t") && error.contains("size limit"),
+        "{error}"
+    );
+}

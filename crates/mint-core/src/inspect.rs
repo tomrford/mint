@@ -26,7 +26,7 @@ pub struct BlockLayout<'a> {
 /// All storage measurements are in octets, including on word-addressed targets.
 #[derive(Debug)]
 pub struct Field<'a> {
-    /// Dotted path relative to the block. Empty for the root.
+    /// Path relative to the block, with zero-based indices such as `axes[1].gain`. Empty for the root.
     pub path: String,
     /// Offset from the beginning of the block.
     pub offset: usize,
@@ -37,6 +37,7 @@ pub struct Field<'a> {
 
 #[derive(Debug)]
 pub enum FieldKind<'a> {
+    /// One array field followed by the individual records and their members.
     RecordArray {
         type_name: &'a str,
         len: usize,
@@ -58,6 +59,7 @@ pub enum FieldKind<'a> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Source<'a> {
+    /// A scalar drawn from `name[index]`. The default applies only if the whole column is missing.
     Column {
         name: &'a str,
         index: usize,

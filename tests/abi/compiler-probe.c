@@ -67,6 +67,13 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "little-endian compile
 #endif
 _Static_assert(sizeof(((config_t *)0)->coefficients) == 4 * sizeof(float), "array stride");
 _Static_assert(sizeof(((config_t *)0)->matrix) == 4 * sizeof(int16_t), "matrix stride");
+_Static_assert(offsetof(controls_t, axes[1].speed.ki) * CHAR_BIT == 28 * 8,
+               "array stride includes the tail padding of both nested records");
+
+gains_t mint_select_gains(const controls_t *controls, int speed) {
+  return speed ? controls->axes[1].speed : controls->axes[0].current;
+}
+
 int mint_abi_probe(config_t *config, data_t *data, pack_t *pack) {
   return (int)(config->device.id + config->coefficients[1] + data->counter +
                pack->word + pack->nested.wide + pack->nested.tail);

@@ -83,17 +83,6 @@ pub(crate) struct LayoutLeaf<K> {
 }
 
 impl<'a, K> LayoutBranch<'a, K> {
-    fn record_capacity(&self) -> usize {
-        self.children
-            .iter()
-            .map(|(_, node)| match node {
-                LayoutNode::Branch(branch) => branch.record_capacity(),
-                LayoutNode::Record(r) => r.instance.record.capacity,
-                LayoutNode::Leaf(_) => 0,
-            })
-            .sum()
-    }
-
     fn try_map_leaves<U>(
         self,
         path: &mut Vec<&'a str>,
@@ -179,6 +168,7 @@ pub(crate) type PlannedLeaf<'a> = LayoutLeaf<BoundLeafKind<'a, u64>>;
 
 pub(crate) struct ResolvedLayout<'a> {
     pub(crate) root: ResolvedBranch<'a>,
+    field_capacity: usize,
     abi: Abi,
 }
 
@@ -343,7 +333,11 @@ impl<'a> ResolvedLayout<'a> {
                 .map_err(|error| in_field_path(path, error))
         })?;
 
-        Ok(Self { root, abi })
+        Ok(Self {
+            root,
+            abi,
+            field_capacity: facts.field_capacity,
+        })
     }
 
     pub(crate) fn total_size(&self) -> usize {
@@ -394,13 +388,9 @@ impl<'a> ResolvedLayout<'a> {
         .map_err(LayoutError::InvalidLayout)?;
 
         let mut fingerprint_targets = Vec::new();
-        let mut field_capacity = self.root.record_capacity();
         let root = self
             .root
             .try_map_leaves_ref(&mut Vec::new(), &mut |path, leaf| {
-                // Count only scalar storage. All other octets in the resolved
-                // structure are ABI padding, including any array stride gaps.
-                field_capacity += element_count(leaf.dimensions)? * leaf.scalar_abi.storage_size;
                 let kind = stage_leaf(leaf, name, block.header.start_address, config, path)
                     .map_err(|error| in_field_path(path, error))?;
                 if let BoundLeafKind::Fingerprint(target) = kind {
@@ -413,7 +403,7 @@ impl<'a> ResolvedLayout<'a> {
             layout_stats: LayoutStats {
                 allocated_size: block.header.length,
                 reserved_size: total_size as u32,
-                alignment_padding: (total_size - field_capacity) as u32,
+                alignment_padding: (total_size - self.field_capacity) as u32,
             },
             abi: self.abi,
             allocation,
@@ -472,6 +462,7 @@ struct ResolvedTarget {
 
 #[derive(Clone, Copy)]
 struct CollectFacts {
+    field_capacity: usize,
     larger_than_one_octet: bool,
     has_path_refs: bool,
 }
@@ -496,6 +487,7 @@ fn collect_branch<'a>(
 
     let mut children = Vec::with_capacity(entries.len());
     let mut alignment = 1usize;
+    let mut field_capacity = 0usize;
     let mut any_child_larger_than_one_octet = false;
     let mut has_path_refs = false;
 
@@ -503,6 +495,9 @@ fn collect_branch<'a>(
         path.push(name.as_str());
         let (node, facts) = collect_entry(child, abi, path)?;
         path.pop();
+        field_capacity = field_capacity
+            .checked_add(facts.field_capacity)
+            .ok_or_else(|| layout_size_error("field capacity overflow"))?;
         alignment = alignment.max(node.coordinates().alignment);
         any_child_larger_than_one_octet |= facts.larger_than_one_octet;
         has_path_refs |= facts.has_path_refs;
@@ -524,6 +519,7 @@ fn collect_branch<'a>(
             children,
         },
         CollectFacts {
+            field_capacity,
             larger_than_one_octet,
             has_path_refs,
         },
@@ -593,9 +589,11 @@ fn collect_entry<'a>(
             };
             let field = resolve_storage(storage, abi, path, kind)?;
             let size = field.coordinates.size;
+            let field_capacity = field.capacity()?;
             Ok((
                 LayoutNode::Leaf(field),
                 CollectFacts {
+                    field_capacity,
                     larger_than_one_octet: size > 1,
                     has_path_refs,
                 },
@@ -617,6 +615,7 @@ fn collect_entry<'a>(
                     instance,
                 }),
                 CollectFacts {
+                    field_capacity: record.capacity,
                     larger_than_one_octet: record.size > 1,
                     has_path_refs: false,
                 },
@@ -1054,7 +1053,14 @@ fn bind_leaf_fingerprint<'a>(
     })
 }
 
-pub(super) fn element_count(dimensions: LeafDimensions) -> Result<usize, LayoutError> {
+impl<K> LayoutLeaf<K> {
+    // Only stored scalars count towards field capacity. Stride gaps are ABI padding.
+    pub(super) fn capacity(&self) -> Result<usize, LayoutError> {
+        Ok(element_count(self.dimensions)? * self.scalar_abi.storage_size)
+    }
+}
+
+fn element_count(dimensions: LeafDimensions) -> Result<usize, LayoutError> {
     match dimensions {
         LeafDimensions::Scalar => Ok(1),
         LeafDimensions::OneD { len, .. } => Ok(len),
