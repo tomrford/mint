@@ -505,6 +505,27 @@ fn collect_branch<'a>(
     ))
 }
 
+pub(super) fn resolve_storage<K>(
+    storage: super::entry::Storage,
+    abi: Abi,
+    path: &[&str],
+    kind: K,
+) -> Result<LayoutLeaf<K>, LayoutError> {
+    let scalar_abi = abi.scalar(storage.scalar_type)?;
+    let dimensions = storage.validate_dimensions(path)?;
+    Ok(LayoutLeaf {
+        coordinates: ResolvedCoordinates {
+            offset: 0,
+            size: leaf_size(scalar_abi, dimensions)?,
+            alignment: scalar_abi.alignment,
+        },
+        scalar_abi,
+        scalar_type: storage.scalar_type,
+        dimensions,
+        kind,
+    })
+}
+
 fn collect_entry<'a>(
     entry: &'a Entry,
     abi: Abi,
@@ -512,16 +533,14 @@ fn collect_entry<'a>(
 ) -> Result<(LayoutNode<'a, CollectedLeafKind<'a>>, CollectFacts), LayoutError> {
     match entry {
         Entry::Leaf(leaf) => {
-            let scalar_abi = abi.scalar(leaf.scalar_type)?;
-            let dimensions = leaf.validate_dimensions(path)?;
-            let size = leaf_size(scalar_abi, dimensions)?;
+            let storage = leaf.storage;
             let mut has_path_refs = false;
             let kind = match &leaf.source {
                 EntrySource::Input(input) => CollectedLeafKind::Input(input),
                 EntrySource::Value(value) => CollectedLeafKind::Value(value),
                 EntrySource::Const(key) => CollectedLeafKind::Const(key.as_str()),
                 EntrySource::Bitmap(fields) => {
-                    let (width, signed) = leaf.validate_bitmap_typed(fields)?;
+                    let (width, signed) = storage.validate_bitmap_typed(fields)?;
                     CollectedLeafKind::Bitmap {
                         width,
                         signed,
@@ -529,7 +548,7 @@ fn collect_entry<'a>(
                     }
                 }
                 EntrySource::Ref(source) => {
-                    let validated = leaf.validate_ref_typed(source)?;
+                    let validated = storage.validate_ref_typed(source)?;
                     has_path_refs = match &validated {
                         ValidatedRef::Scalar { target, .. } => matches!(target, RefTarget::Path(_)),
                         ValidatedRef::List { targets, .. } => {
@@ -539,26 +558,18 @@ fn collect_entry<'a>(
                     CollectedLeafKind::Ref(validated)
                 }
                 EntrySource::Checksum(key) => {
-                    leaf.validate_checksum_storage()?;
+                    storage.validate_checksum_storage()?;
                     CollectedLeafKind::Checksum(key.as_str())
                 }
                 EntrySource::Fingerprint(target) => {
-                    leaf.validate_fingerprint()?;
+                    storage.validate_fingerprint()?;
                     CollectedLeafKind::Fingerprint(target)
                 }
             };
+            let field = resolve_storage(storage, abi, path, kind)?;
+            let size = field.coordinates.size;
             Ok((
-                LayoutNode::Leaf(LayoutLeaf {
-                    coordinates: ResolvedCoordinates {
-                        offset: 0,
-                        size,
-                        alignment: scalar_abi.alignment,
-                    },
-                    scalar_abi,
-                    scalar_type: leaf.scalar_type,
-                    dimensions,
-                    kind,
-                }),
+                LayoutNode::Leaf(field),
                 CollectFacts {
                     larger_than_one_octet: size > 1,
                     has_path_refs,
