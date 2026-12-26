@@ -111,6 +111,7 @@ Choose at most one of `value`, `const`, `bitmap`, `ref`, `checksum` or `fingerpr
 | `name` | Data-source lookup key, matched exactly and case-sensitively |
 | `bind` | Per-member inputs for a [named record](#named-records) |
 | `default` | Fallback for the whole input, with the field's shape and conversion rules |
+| `bind_columns` | One named input array per scalar member of a [record array](#arrays-of-records) |
 | `bitmap` | Bit fields packed into one integer |
 | `ref` | Address of a field in the same block, or a literal address; an array makes a reflist |
 | `checksum` | Name of a `[mint.checksum.<name>]` configuration |
@@ -160,7 +161,16 @@ channels = { type = "calibration_t[2]", bind = [
 
 The record count is exact. Even `calibration_t[1]` takes one table inside `bind = [...]`. A nested record array uses an array of tables under its member name.
 
-With no binding key, `channels = "calibration_t[2]"` reads flat keys such as `channels[0].gain`. References use the same zero-based paths with either form. The applied-values report contains an array of objects.
+For records with scalar members, use `bind_columns` instead when the source provides one array per member.
+
+```toml
+[config.data]
+channels = { type = "calibration_t[2]", bind_columns = { gain = "Gains", offset = "Offsets" } }
+```
+
+Mint pairs `Gains[i]` with `Offsets[i]` and stores the records consecutively, including each record's alignment padding. Each supplied array must have exactly two values here. If an entire input is missing, the member's default applies to every record.
+
+With no binding key, `channels = "calibration_t[2]"` reads flat keys such as `channels[0].gain`. References use the same zero-based paths with all three forms. The applied-values report contains an array of objects.
 
 ### Value conversion
 

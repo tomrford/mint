@@ -248,6 +248,7 @@ pub(crate) enum ValidatedLiteral<'a> {
 }
 
 pub(crate) enum BoundLeafKind<'a, F = u64> {
+    Column(super::record::Column<'a>),
     DataSource {
         name: Cow<'a, str>,
         default: Option<&'a InputValue>,
@@ -1019,6 +1020,7 @@ fn bind_leaf_fingerprint<'a>(
     fingerprints: &IndexMap<&'a str, u64>,
 ) -> Result<BoundLeafKind<'a, u64>, LayoutError> {
     Ok(match kind {
+        BoundLeafKind::Column(column) => BoundLeafKind::Column(column),
         BoundLeafKind::DataSource { name, default } => BoundLeafKind::DataSource { name, default },
         BoundLeafKind::Bitmap {
             width,

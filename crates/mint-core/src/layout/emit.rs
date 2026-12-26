@@ -15,6 +15,7 @@ use crate::build::ConversionMode;
 use crate::data::DataSource;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 pub(crate) struct BuildOutput {
     pub(crate) bytestream: Vec<u8>,
@@ -26,6 +27,7 @@ struct EmitContext<'a, 'b> {
     endianness: Endianness,
     conversion: ConversionMode,
     data_source: Option<&'a dyn DataSource>,
+    columns: HashMap<String, Option<Vec<DataValue>>>,
     buffer: Vec<u8>,
     unused_capacity: usize,
     checksum_values: Vec<u32>,
@@ -51,6 +53,7 @@ pub(crate) fn emit_block(
         endianness: plan.abi.endianness(),
         conversion,
         data_source,
+        columns: HashMap::new(),
         buffer,
         unused_capacity: 0,
         checksum_values: Vec::new(),
@@ -113,6 +116,15 @@ impl EmitContext<'_, '_> {
         };
 
         match &leaf.kind {
+            BoundLeafKind::Column(column) => {
+                let value = column_value(&mut self.columns, self.data_source, *column)?;
+                writer
+                    .emit_scalar(leaf.scalar_type, value)
+                    .map_err(|source| LayoutError::InInput {
+                        name: format!("{}[{}]", column.name, column.index),
+                        source: Box::new(source),
+                    })
+            }
             BoundLeafKind::DataSource { name, default } => {
                 writer.emit_data_source(name, *default, leaf.scalar_type, leaf.dimensions)
             }
@@ -169,6 +181,43 @@ impl EmitContext<'_, '_> {
                     .record_value(path, || Ok((*digest).into()))
             }
         }
+    }
+}
+
+fn column_value<'a>(
+    columns: &'a mut HashMap<String, Option<Vec<DataValue>>>,
+    source: Option<&dyn DataSource>,
+    column: super::record::Column<'a>,
+) -> Result<&'a DataValue, LayoutError> {
+    let name = column.name;
+    let default = column.default;
+    // Data sources return owned arrays. Fetch each column only once per block build.
+    if !columns.contains_key(name) {
+        let values = match source.map(|source| source.retrieve_1d_array_or_string(name)) {
+            Some(Ok(ValueSource::Array(values))) => Some(values),
+            Some(Ok(_)) => {
+                return Err(LayoutError::DataValueExportFailed(format!(
+                    "column '{name}' must be an array"
+                )));
+            }
+            Some(Err(error)) if !error.is_missing() || default.is_none() => {
+                return Err(error.into());
+            }
+            _ => None,
+        };
+        columns.insert(name.to_owned(), values);
+    }
+    match (&columns[name], default) {
+        (Some(values), _) if values.len() == column.len => Ok(&values[column.index]),
+        (Some(values), _) => Err(LayoutError::DataValueExportFailed(format!(
+            "column '{name}' expects {} values, got {}",
+            column.len,
+            values.len()
+        ))),
+        (None, Some(InputValue::Scalar(value))) => Ok(value),
+        (None, _) => Err(LayoutError::MissingDataSheet(format!(
+            "missing column '{name}'"
+        ))),
     }
 }
 
