@@ -1,18 +1,4 @@
 # Layout files
-A record can contain another record declared anywhere in the same file. Bind its members with a nested table. Each member occupies space inside its parent. Mint rejects recursive types and limits nesting to 64 named records.
-
-```toml
-[mint.types.axle_t]
-left = "calibration_t"
-right = "calibration_t"
-
-[config.data.axle]
-type = "axle_t"
-
-[config.data.axle.bind]
-left = { gain = "Left gain", offset = "Left offset" }
-right = { gain = "Right gain", offset = "Right offset" }
-```
 
 A layout is a TOML file describing one or more blocks. Each block is a contiguous memory region, normally one C struct stored at a known flash address. See `doc/examples/block.toml` and `doc/examples/blocks.h` in the repository for a full example.
 
@@ -146,6 +132,21 @@ spare = "calibration_t"
 ```
 
 Mint emits one `calibration_t` typedef. Without `bind`, Mint looks up `spare.gain` and `spare.offset`. With `bind`, supply every member exactly once, in any order. A string supplies the lookup name. A table can set `name`, replace the member's `default` or fix a `value` for that instance.
+
+A record can contain another record declared anywhere in the same file. Bind its members with a nested table. Each member occupies space inside its parent. Mint rejects recursive types and limits nesting to 64 named records.
+
+```toml
+[mint.types.axle_t]
+left = "calibration_t"
+right = "calibration_t"
+
+[config.data.axle]
+type = "axle_t"
+
+[config.data.axle.bind]
+left = { gain = "Left gain", offset = "Left offset" }
+right = { gain = "Right gain", offset = "Right offset" }
+```
 
 #### Arrays of records
 
