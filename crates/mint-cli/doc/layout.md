@@ -1,18 +1,4 @@
 # Layout files
-A record can contain another record declared anywhere in the same file. Bind its members with a nested table. Recursive types are invalid because every member occupies space inside its parent.
-
-```toml
-[mint.types.axle_t]
-left = "calibration_t"
-right = "calibration_t"
-
-[config.data.axle]
-type = "axle_t"
-
-[config.data.axle.bind]
-left = { gain = "Left gain", offset = "Left offset" }
-right = { gain = "Right gain", offset = "Right offset" }
-```
 
 A layout is a TOML file describing one or more blocks. Each block is a contiguous memory region, normally one C struct stored at a known flash address. See `doc/examples/block.toml` and `doc/examples/blocks.h` in the repository for a full example.
 
@@ -147,6 +133,21 @@ spare = "calibration_t"
 
 Mint emits one `calibration_t` typedef. Without `bind`, Mint looks up `spare.gain` and `spare.offset`. With `bind`, supply every member exactly once, in any order. A string supplies the lookup name. A table can set `name`, replace the member's `default` or fix a `value` for that instance.
 
+A record can contain another record declared anywhere in the same file. Bind its members with a nested table. Each member occupies space inside its parent. Mint rejects recursive types and limits nesting to 64 named records.
+
+```toml
+[mint.types.axle_t]
+left = "calibration_t"
+right = "calibration_t"
+
+[config.data.axle]
+type = "axle_t"
+
+[config.data.axle.bind]
+left = { gain = "Left gain", offset = "Left offset" }
+right = { gain = "Right gain", offset = "Right offset" }
+```
+
 #### Arrays of records
 
 Use `bind` with one complete table per element when each value has its own input name.
@@ -160,6 +161,21 @@ channels = { type = "calibration_t[2]", bind = [
 ```
 
 The record count is exact. Even `calibration_t[1]` takes one table inside `bind = [...]`. A nested record array uses an array of tables under its member name.
+
+For longer mappings, TOML's array of tables lets each row occupy a section. This example uses the `axle_t` type above.
+
+```toml
+[config.data.axles]
+type = "axle_t[2]"
+
+[[config.data.axles.bind]]
+left  = { gain = "Front left gain",  offset = "Front left offset" }
+right = { gain = "Front right gain", offset = "Front right offset" }
+
+[[config.data.axles.bind]]
+left  = { gain = "Rear left gain",  offset = "Rear left offset" }
+right = { gain = "Rear right gain", offset = "Rear right offset" }
+```
 
 For records with scalar members, use `bind_columns` instead when the source provides one array per member.
 
