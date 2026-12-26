@@ -22,10 +22,15 @@ const BITMAP_KEYS: &[&str] = &["bits", "name", "value"];
 
 #[derive(Debug)]
 pub struct LeafEntry {
+    pub storage: Storage,
+    pub source: EntrySource,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Storage {
     pub scalar_type: ScalarType,
     pub size: Option<SizeSource>,
     exact_size: bool,
-    pub source: EntrySource,
 }
 
 #[derive(Deserialize)]
@@ -48,9 +53,11 @@ pub struct Input {
 impl LeafEntry {
     pub(super) fn input(field_type: FieldType) -> Self {
         Self {
-            scalar_type: field_type.scalar,
-            size: field_type.size,
-            exact_size: false,
+            storage: Storage {
+                scalar_type: field_type.scalar,
+                size: field_type.size,
+                exact_size: false,
+            },
             source: EntrySource::Input(Input::default()),
         }
     }
@@ -74,11 +81,7 @@ impl<'de> Deserialize<'de> for LeafEntry {
         let source = if raw.source.is_empty() {
             let default = raw
                 .default
-                .map(|value| match size {
-                    None => value.try_into().map(InputValue::Scalar),
-                    Some(SizeSource::OneD(_)) => value.try_into().map(InputValue::OneD),
-                    Some(SizeSource::TwoD(_)) => value.try_into().map(InputValue::TwoD),
-                })
+                .map(|value| parse_default(value, size))
                 .transpose()
                 .map_err(|e| D::Error::custom(format!("invalid default: {e}")))?;
             EntrySource::Input(Input {
@@ -99,11 +102,24 @@ impl<'de> Deserialize<'de> for LeafEntry {
             source
         };
         Ok(Self {
-            scalar_type: raw.field_type.scalar,
-            size,
-            exact_size: raw.exact_size.unwrap_or(false),
+            storage: Storage {
+                scalar_type: raw.field_type.scalar,
+                size,
+                exact_size: raw.exact_size.unwrap_or(false),
+            },
             source,
         })
+    }
+}
+
+pub(super) fn parse_default(
+    value: toml::Value,
+    size: Option<SizeSource>,
+) -> Result<InputValue, toml::de::Error> {
+    match size {
+        None => value.try_into().map(InputValue::Scalar),
+        Some(SizeSource::OneD(_)) => value.try_into().map(InputValue::OneD),
+        Some(SizeSource::TwoD(_)) => value.try_into().map(InputValue::TwoD),
     }
 }
 
@@ -450,7 +466,7 @@ pub(crate) enum ValidatedRef<'a> {
     },
 }
 
-impl LeafEntry {
+impl Storage {
     pub(crate) fn validate_dimensions(&self, path: &[&str]) -> Result<LeafDimensions, LayoutError> {
         match self.size {
             None => Ok(LeafDimensions::Scalar),
