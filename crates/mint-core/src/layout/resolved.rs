@@ -6,7 +6,7 @@ use super::entry::{
     BitmapField, EntrySource, FingerprintTarget, Input, RefTarget, RefWidth, ValidatedRef,
 };
 use super::error::{LayoutError, in_field_path};
-use super::record::{Instance, Kind, Record};
+use super::record::{Instance, Kind, Shape};
 use super::scalar_type::{IntWidth, ScalarType};
 use super::settings::ChecksumConfig;
 use super::value::{DataValue, InputValue, ValueSource};
@@ -333,7 +333,7 @@ impl<'a> ResolvedLayout<'a> {
             )));
         }
 
-        let mut nodes = HashMap::new();
+        let mut nodes = TargetIndex::default();
         if facts.has_path_refs {
             index_branch_targets(&root, &mut Vec::new(), &mut nodes);
         }
@@ -602,13 +602,13 @@ fn collect_entry<'a>(
         }
         Entry::Record(instance) => {
             let record = &instance.record;
-            if record.abi != abi {
+            if record.element.abi != abi {
                 return Err(layout_size_error("record ABI differs from layout ABI"));
             }
             let coordinates = ResolvedCoordinates {
                 offset: 0,
                 size: record.size,
-                alignment: record.alignment,
+                alignment: record.element.alignment,
             };
             Ok((
                 LayoutNode::Record(RecordUse {
@@ -660,7 +660,7 @@ fn layout_node<K>(node: &mut LayoutNode<'_, K>, cursor: &mut usize) -> Result<()
 fn index_branch_targets<'a, K>(
     branch: &LayoutBranch<'a, K>,
     path: &mut Vec<&'a str>,
-    nodes: &mut HashMap<String, ResolvedTarget>,
+    nodes: &mut TargetIndex<'a>,
 ) {
     for (name, child) in &branch.children {
         path.push(name);
@@ -668,38 +668,83 @@ fn index_branch_targets<'a, K>(
             index_branch_targets(sub, path, nodes);
         }
         if let LayoutNode::Record(r) = child {
-            index_record(&r.instance.record, r.coordinates.offset, path, nodes);
+            nodes.records.insert(path.join("."), *r);
         }
-        nodes.insert(path.join("."), child.target());
+        nodes.fields.insert(path.join("."), child.target());
         path.pop();
     }
 }
 
-fn index_record<'a>(
-    record: &'a Record,
-    base: usize,
-    path: &mut Vec<&'a str>,
-    nodes: &mut HashMap<String, ResolvedTarget>,
-) {
-    for (name, member) in &record.members {
-        path.push(name);
-        let coordinates = member.kind.coordinates(base + member.offset);
-        let kind = match &member.kind {
-            Kind::Scalar(_) => TargetKind::Leaf,
-            Kind::Record(nested) => {
-                index_record(nested, coordinates.offset, path, nodes);
-                TargetKind::Branch
+#[derive(Default)]
+struct TargetIndex<'a> {
+    fields: HashMap<String, ResolvedTarget>,
+    records: HashMap<String, RecordUse<'a>>,
+}
+
+impl TargetIndex<'_> {
+    fn get(&self, path: &str) -> Option<ResolvedTarget> {
+        if let Some(target) = self.fields.get(path) {
+            return Some(*target);
+        }
+        for (split, _) in path.match_indices(['.', '[']) {
+            if let Some(r) = self.records.get(&path[..split]) {
+                return record_target(&r.instance.record, r.coordinates.offset, &path[split..]);
             }
-        };
-        nodes.insert(path.join("."), ResolvedTarget { coordinates, kind });
-        path.pop();
+        }
+        None
+    }
+}
+
+// Resolve only the requested element. The index contains one entry per record declaration.
+fn record_target(shape: &Shape, mut base: usize, mut path: &str) -> Option<ResolvedTarget> {
+    if let Some(len) = shape.len
+        && !path.is_empty()
+    {
+        let (digits, rest) = path.strip_prefix('[')?.split_once(']')?;
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let index = digits.parse::<usize>().ok()?;
+        if index >= len {
+            return None;
+        }
+        base += index * shape.element.size;
+        path = rest;
+        if path.is_empty() {
+            return Some(ResolvedTarget {
+                kind: TargetKind::Branch,
+                coordinates: ResolvedCoordinates {
+                    offset: base,
+                    size: shape.element.size,
+                    alignment: shape.element.alignment,
+                },
+            });
+        }
+    }
+    let rest = path.strip_prefix('.')?;
+    let split = rest.find(['.', '[']).unwrap_or(rest.len());
+    let member = shape.element.members.get(&rest[..split])?;
+    let coordinates = member.kind.coordinates(base + member.offset);
+    match &member.kind {
+        Kind::Record(nested) if split < rest.len() => {
+            record_target(nested, coordinates.offset, &rest[split..])
+        }
+        Kind::Record(_) => Some(ResolvedTarget {
+            coordinates,
+            kind: TargetKind::Branch,
+        }),
+        Kind::Scalar(_) if split == rest.len() => Some(ResolvedTarget {
+            coordinates,
+            kind: TargetKind::Leaf,
+        }),
+        _ => None,
     }
 }
 
 fn resolve_ref<'a>(
     reference: ValidatedRef<'a>,
     abi: Abi,
-    nodes: &HashMap<String, ResolvedTarget>,
+    nodes: &TargetIndex<'_>,
 ) -> Result<ResolvedRef<'a>, LayoutError> {
     match reference {
         ValidatedRef::Scalar { width, target } => Ok(ResolvedRef::Scalar {
@@ -726,16 +771,16 @@ fn resolve_ref_target<'a>(
     target: &'a RefTarget,
     index: Option<usize>,
     abi: Abi,
-    nodes: &HashMap<String, ResolvedTarget>,
+    nodes: &TargetIndex<'_>,
 ) -> Result<ResolvedRefTarget<'a>, LayoutError> {
     match target {
         RefTarget::Address(address) => Ok(ResolvedRefTarget::Address(*address)),
         RefTarget::Path(path) => {
-            let resolved = nodes.get(path.as_str()).copied().ok_or_else(|| {
+            let resolved = nodes.get(path).ok_or_else(|| {
                 let location = index
                     .map(|index| format!(" at index {index}"))
                     .unwrap_or_default();
-                let mut available = nodes.keys().map(String::as_str).collect::<Vec<_>>();
+                let mut available = nodes.fields.keys().map(String::as_str).collect::<Vec<_>>();
                 available.sort_unstable();
                 layout_size_error(format!(
                     "ref target{location} '{path}' not found in block. Available fields: [{}]",

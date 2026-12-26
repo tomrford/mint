@@ -143,3 +143,121 @@ enabled = { value = 1 }
     let err = layout::parse_toml_layout(&cycle).unwrap_err().to_string();
     assert!(err.contains("axis_t -> pi_t -> axis_t"), "{err}");
 }
+
+const CONTROLLERS: &str = r#"
+[mint]
+abi = "generic-le"
+[mint.types.controller_t]
+kp = "u32"
+ki = { type = "i16", default = -3 }
+
+[config.header]
+start_address = 0x8000
+length = 64
+[config.data]
+controllers = { type = "controller_t[2]", BINDINGS }
+ptr = { type = "u32", ref = "controllers[1].ki" }
+"#;
+
+#[test]
+fn explicit_and_implicit_rows_produce_the_same_interleaved_array() {
+    let mut fingerprints = Vec::new();
+    for (bindings, json) in [
+        (
+            r#"bind = [{kp = "A P", ki = "A I"}, {ki = {value = -3}, kp = "B P"}]"#,
+            r#"{"Default":{"A P":11,"A I":2,"B P":33}}"#,
+        ),
+        (
+            "",
+            r#"{"Default":{"controllers[0].kp":11,"controllers[0].ki":2,"controllers[1].kp":33}}"#,
+        ),
+    ] {
+        let config = layout::parse_toml_layout(&CONTROLLERS.replace("BINDINGS", bindings)).unwrap();
+        fingerprints.push(fingerprint::calculate(&config).unwrap()[0].value);
+        let layouts = [NamedLayout {
+            name: "cal.toml".into(),
+            config,
+        }];
+        let plan = PreparedBuild::new(&layouts, &[BlockSelector::all("cal.toml")]).unwrap();
+        let header = plan.header().unwrap();
+        assert!(header.contains("controller_t controllers[CONFIG_CONTROLLERS_LEN];"));
+        let source = JsonDataSource::from_str(json, &["Default".into()]).unwrap();
+        let result = plan
+            .build(
+                Some(&source),
+                BuildOptions {
+                    capture_values: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            result.ranges[0].bytestream,
+            [
+                11, 0, 0, 0, 2, 0, 255, 255, 33, 0, 0, 0, 253, 255, 255, 255, 12, 128, 0, 0
+            ]
+        );
+        assert_eq!(
+            result.used_values.unwrap()["cal.toml"]["config"]["controllers"],
+            serde_json::json!([{"kp":11,"ki":2},{"kp":33,"ki":-3}])
+        );
+    }
+    assert!(fingerprints.iter().all(|f| *f == fingerprints[0]));
+}
+
+#[test]
+fn nested_record_arrays_keep_singletons_and_use_word_addresses() {
+    let toml = r#"
+[mint]
+abi="ti-c28x-eabi"
+[mint.types.axis_t]
+loop_cfg = "pi_t[1]"
+[mint.types.pi_t]
+kp="u32"
+ki="i16"
+[config.header]
+start_address=0x8000
+length=64
+[config.data]
+axes="axis_t[2]"
+ptr={ type="u32", ref="axes[1].loop_cfg[0].ki" }
+"#;
+    let config = layout::parse_toml_layout(toml).unwrap();
+    let layouts = [NamedLayout {
+        name: "demo".into(),
+        config,
+    }];
+    let plan = PreparedBuild::new(&layouts, &[BlockSelector::all("demo")]).unwrap();
+    let data=JsonDataSource::from_str(r#"{"Default":{"axes[0].loop_cfg[0].kp":10,"axes[0].loop_cfg[0].ki":11,"axes[1].loop_cfg[0].kp":20,"axes[1].loop_cfg[0].ki":21}}"#,&["Default".into()]).unwrap();
+    let result = plan
+        .build(
+            Some(&data),
+            BuildOptions {
+                capture_values: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(&result.ranges[0].bytestream[16..], &[6, 128, 0, 0]);
+    assert_eq!(
+        result.used_values.unwrap()["demo"]["config"]["axes"][1]["loop_cfg"][0]["ki"],
+        21
+    );
+    assert!(
+        plan.inspect()
+            .next()
+            .unwrap()
+            .1
+            .fields
+            .iter()
+            .any(|field| field.path == "axes[1].loop_cfg[0].ki" && field.offset == 12)
+    );
+    for bad in [
+        "axes[2].loop_cfg[0].ki",
+        "axes.loop_cfg[0].ki",
+        "axes[1].loop_cfg[1].ki",
+    ] {
+        let cfg = layout::parse_toml_layout(&toml.replace("axes[1].loop_cfg[0].ki", bad)).unwrap();
+        assert!(fingerprint::calculate(&cfg).is_err());
+    }
+}

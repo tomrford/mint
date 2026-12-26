@@ -134,30 +134,36 @@ impl TryFrom<String> for FieldType {
     type Error = String;
 
     fn try_from(value: String) -> Result<Self, String> {
-        let invalid = || {
-            format!(
-                "invalid array type '{value}', expected T[N] or T[rows][cols] with decimal dimensions"
-            )
-        };
-        let extent = |part: &str| {
-            let digits = part.strip_suffix(']').ok_or_else(invalid)?;
-            if !digits.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(invalid());
-            }
-            digits.parse::<usize>().map_err(|_| invalid())
-        };
-        let mut parts = value.split('[');
-        let scalar = parts.next().unwrap_or_default().parse()?;
-        let size = match (parts.next(), parts.next(), parts.next()) {
-            (None, _, _) => None,
-            (Some(n), None, _) => Some(SizeSource::OneD(extent(n)?)),
-            (Some(rows), Some(cols), None) => {
-                Some(SizeSource::TwoD([extent(rows)?, extent(cols)?]))
-            }
-            _ => return Err(invalid()),
-        };
-        Ok(Self { scalar, size })
+        let (base, size) = split_dimensions(&value)?;
+        Ok(Self {
+            scalar: base.parse()?,
+            size,
+        })
     }
+}
+
+pub(super) fn split_dimensions(value: &str) -> Result<(&str, Option<SizeSource>), String> {
+    let invalid = || {
+        format!(
+            "invalid array type '{value}', expected T[N] or T[rows][cols] with decimal dimensions"
+        )
+    };
+    let extent = |part: &str| {
+        let digits = part.strip_suffix(']').ok_or_else(invalid)?;
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        digits.parse::<usize>().map_err(|_| invalid())
+    };
+    let mut parts = value.split('[');
+    let base = parts.next().unwrap_or_default();
+    let size = match (parts.next(), parts.next(), parts.next()) {
+        (None, _, _) => None,
+        (Some(n), None, _) => Some(SizeSource::OneD(extent(n)?)),
+        (Some(rows), Some(cols), None) => Some(SizeSource::TwoD([extent(rows)?, extent(cols)?])),
+        _ => return Err(invalid()),
+    };
+    Ok((base, size))
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -1,6 +1,8 @@
 use super::abi::Abi;
 use super::block::Entry;
+use super::entry::split_dimensions;
 use super::entry::{EntrySource, Input, SizeSource, parse_default};
+use super::path::{self, Segment};
 use super::resolved::{self, LayoutLeaf, ResolvedCoordinates, ValidatedLiteral};
 use super::value::{InputValue, ValueSource};
 use super::{IdentifierKind, scalar_type::ScalarType, validate_c_identifier};
@@ -53,7 +55,7 @@ pub(crate) struct Member {
 #[derive(Debug)]
 pub(crate) enum Kind {
     Scalar(LayoutLeaf<Option<InputValue>>),
-    Record(Arc<Record>),
+    Record(Shape),
 }
 
 impl Kind {
@@ -66,7 +68,7 @@ impl Kind {
             Self::Record(record) => ResolvedCoordinates {
                 offset,
                 size: record.size,
-                alignment: record.alignment,
+                alignment: record.element.alignment,
             },
         }
     }
@@ -113,13 +115,14 @@ fn resolve_type(
         let type_name = value
             .as_str()
             .or_else(|| value.get("type").and_then(toml::Value::as_str));
-        let kind = if let Some(target) = type_name.filter(|t| {
+        let name_and_size = type_name.map(split_dimensions).transpose()?;
+        let kind = if let Some((target, size)) = name_and_size.filter(|(t, _)| {
             types.contains_key(*t) || pending.contains_key(*t) || stack.iter().any(|part| part == t)
         }) {
             if value.as_table().is_some_and(|t| t.len() != 1) {
                 return Err(format!("'{name}.{key}' can only declare a record type"));
             }
-            let record = resolve_type(target, pending, types, abi, stack)?;
+            let record = Shape::new(resolve_type(target, pending, types, abi, stack)?, size)?;
             capacity += record.capacity;
             Kind::Record(record)
         } else {
@@ -178,7 +181,7 @@ fn resolve_type(
 
 #[derive(Debug)]
 pub struct Instance {
-    pub(crate) record: Arc<Record>,
+    pub(crate) record: Shape,
     pub(crate) binding: Binding,
 }
 
@@ -187,23 +190,25 @@ pub struct Instance {
 struct RawInstance {
     #[serde(rename = "type")]
     _name: String,
-    bind: Option<toml::Table>,
+    bind: Option<toml::Value>,
 }
 
 impl Instance {
-    pub(super) fn new(record: &Arc<Record>, table: Option<toml::Table>) -> Result<Self, String> {
+    pub(super) fn new(
+        record: &Arc<Record>,
+        size: Option<SizeSource>,
+        table: Option<toml::Table>,
+    ) -> Result<Self, String> {
         let raw: Option<RawInstance> = table
             .map(|t| toml::Value::Table(t).try_into())
             .transpose()
             .map_err(|e: toml::de::Error| e.to_string())?;
+        let record = Shape::new(Arc::clone(record), size)?;
         let binding = match raw.and_then(|r| r.bind) {
             Some(fields) => record.bind(fields)?,
             None => Binding::Implicit,
         };
-        Ok(Self {
-            record: Arc::clone(record),
-            binding,
-        })
+        Ok(Self { record, binding })
     }
 }
 
@@ -211,6 +216,7 @@ impl Instance {
 pub(crate) enum Binding {
     Implicit,
     Fields(Vec<Binding>),
+    Rows(Vec<Binding>),
     Input(Input),
     Fixed(ValidatedLiteral<'static>),
 }
@@ -244,10 +250,7 @@ impl Record {
                 .remove(key)
                 .ok_or_else(|| format!("missing binding '{key}' for '{}'", self.name))?;
             let binding = match &member.kind {
-                Kind::Record(record) => match value {
-                    toml::Value::Table(t) => record.bind(t),
-                    _ => Err("expected a nested binding table".into()),
-                },
+                Kind::Record(record) => record.bind(value),
                 Kind::Scalar(field) => bind_scalar(field, value),
             }
             .map_err(|e| format!("binding '{}.{key}': {e}", self.name))?;
@@ -303,7 +306,86 @@ fn bind_scalar(
     }))
 }
 
+#[derive(Debug)]
+pub(crate) struct Shape {
+    pub element: Arc<Record>,
+    pub len: Option<usize>,
+    pub size: usize,
+    pub capacity: usize,
+}
+
+impl Shape {
+    fn new(element: Arc<Record>, size: Option<SizeSource>) -> Result<Self, String> {
+        let len = match size {
+            None => None,
+            Some(SizeSource::OneD(n)) if n > 0 => Some(n),
+            _ => return Err("record arrays need one positive dimension".into()),
+        };
+        let count = len.unwrap_or(1);
+        let size = element
+            .size
+            .checked_mul(count)
+            .filter(|n| *n <= super::MAX_RESOLVED_BLOCK_SIZE)
+            .ok_or_else(|| format!("'{}' exceeds the block size limit", element.name))?;
+        Ok(Self {
+            size,
+            capacity: element.capacity * count,
+            element,
+            len,
+        })
+    }
+
+    fn bind(&self, value: toml::Value) -> Result<Binding, String> {
+        match (self.len, value) {
+            (None, toml::Value::Table(fields)) => self.element.bind(fields),
+            (None, _) => Err(format!("'{}' expects one binding table", self.element.name)),
+            (Some(n), toml::Value::Array(rows)) if rows.len() == n => rows
+                .into_iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    let toml::Value::Table(fields) = row else {
+                        return Err(format!("expected a binding table at row {i}"));
+                    };
+                    self.element
+                        .bind(fields)
+                        .map_err(|e| format!("row {i}: {e}"))
+                })
+                .collect::<Result<_, _>>()
+                .map(Binding::Rows),
+            (Some(n), _) => Err(format!(
+                "'{}[{n}]' expects {n} binding tables",
+                self.element.name
+            )),
+        }
+    }
+
+    pub(crate) fn visit<'a, E>(
+        &'a self,
+        binding: &'a Binding,
+        base: usize,
+        path: &mut Vec<Segment<'a>>,
+        f: &mut impl FnMut(&[Segment<'_>], Visit<'a>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let Some(len) = self.len else {
+            return self.element.visit(binding, base, path, f);
+        };
+        f(path, Visit::Array(self, base, len))?;
+        for index in 0..len {
+            path.push(Segment::Index(index));
+            let row = match binding {
+                Binding::Rows(rows) => &rows[index],
+                _ => binding,
+            };
+            self.element
+                .visit(row, base + index * self.element.size, path, f)?;
+            path.pop();
+        }
+        Ok(())
+    }
+}
+
 pub(crate) enum Visit<'a> {
+    Array(&'a Shape, usize, usize),
     Record(&'a Record, usize),
     Leaf(resolved::PlannedLeaf<'a>),
 }
@@ -313,12 +395,12 @@ impl Record {
         &'a self,
         binding: &'a Binding,
         base: usize,
-        path: &mut Vec<&'a str>,
-        f: &mut impl FnMut(&[&str], Visit<'a>) -> Result<(), E>,
+        path: &mut Vec<Segment<'a>>,
+        f: &mut impl FnMut(&[Segment<'_>], Visit<'a>) -> Result<(), E>,
     ) -> Result<(), E> {
         f(path, Visit::Record(self, base))?;
         for (i, (name, member)) in self.members.iter().enumerate() {
-            path.push(name);
+            path.push(Segment::Field(name));
             let binding = binding.member(i);
             let offset = base + member.offset;
             match &member.kind {
@@ -340,14 +422,14 @@ impl Record {
                                 .name
                                 .as_deref()
                                 .map(Cow::Borrowed)
-                                .unwrap_or_else(|| Cow::Owned(path.join("."))),
+                                .unwrap_or_else(|| Cow::Owned(path::display(path))),
                             default: input.default.as_ref().or(leaf.kind.as_ref()),
                         },
                         Binding::Implicit => resolved::BoundLeafKind::DataSource {
-                            name: Cow::Owned(path.join(".")),
+                            name: Cow::Owned(path::display(path)),
                             default: leaf.kind.as_ref(),
                         },
-                        Binding::Fields(_) => unreachable!(),
+                        Binding::Fields(_) | Binding::Rows(_) => unreachable!(),
                     };
                     f(
                         path,

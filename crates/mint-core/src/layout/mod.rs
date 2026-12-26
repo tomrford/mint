@@ -7,6 +7,7 @@ pub(crate) mod entry;
 pub mod error;
 pub(crate) mod fingerprint;
 pub mod header;
+pub(crate) mod path;
 pub(crate) mod record;
 pub(crate) mod resolved;
 pub mod scalar_type;

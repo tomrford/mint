@@ -5,6 +5,7 @@ use crate::layout::block::Config;
 pub use crate::layout::entry::LeafDimensions as Dimensions;
 use crate::layout::entry::bitmap_regions;
 use crate::layout::error::LayoutError;
+use crate::layout::path::{self, Segment};
 use crate::layout::resolved::{BoundLeafKind, LayoutNode, PlannedBlock, PlannedBranch};
 use crate::layout::scalar_type::ScalarType;
 use crate::layout::selection::{plan_layout, select_blocks};
@@ -36,6 +37,11 @@ pub struct Field<'a> {
 
 #[derive(Debug)]
 pub enum FieldKind<'a> {
+    RecordArray {
+        type_name: &'a str,
+        len: usize,
+        stride: usize,
+    },
     Aggregate {
         type_name: Option<&'a str>,
         tail_padding: usize,
@@ -105,14 +111,18 @@ pub(crate) fn describe<'a>(name: &'a str, plan: &PlannedBlock<'a>) -> BlockLayou
     }
 }
 
-fn collect<'a>(branch: &PlannedBranch<'a>, path: &mut Vec<&'a str>, fields: &mut Vec<Field<'a>>) {
+fn collect<'a>(
+    branch: &PlannedBranch<'a>,
+    path: &mut Vec<Segment<'a>>,
+    fields: &mut Vec<Field<'a>>,
+) {
     let c = branch.coordinates;
     let end = branch.children.last().map_or(c.offset, |(_, child)| {
         let last = child.coordinates();
         last.offset + last.size
     });
     fields.push(Field {
-        path: path.join("."),
+        path: path::display(path),
         offset: c.offset,
         size: c.size,
         alignment: c.alignment,
@@ -123,7 +133,7 @@ fn collect<'a>(branch: &PlannedBranch<'a>, path: &mut Vec<&'a str>, fields: &mut
     });
     let parent = path.len();
     for (name, node) in &branch.children {
-        path.push(name);
+        path.push(Segment::Field(name));
         match node {
             LayoutNode::Record(r) => {
                 use crate::layout::record::Visit;
@@ -132,8 +142,19 @@ fn collect<'a>(branch: &PlannedBranch<'a>, path: &mut Vec<&'a str>, fields: &mut
                     r.coordinates.offset,
                     path,
                     &mut |parts, event| {
-                        let path = parts.join(".");
+                        let path = path::display(parts);
                         fields.push(match event {
+                            Visit::Array(shape, offset, len) => Field {
+                                path,
+                                offset,
+                                size: shape.size,
+                                alignment: shape.element.alignment,
+                                kind: FieldKind::RecordArray {
+                                    type_name: &shape.element.name,
+                                    len,
+                                    stride: shape.element.size,
+                                },
+                            },
                             Visit::Record(record, offset) => Field {
                                 path,
                                 offset,
@@ -163,7 +184,7 @@ fn collect<'a>(branch: &PlannedBranch<'a>, path: &mut Vec<&'a str>, fields: &mut
             }
             LayoutNode::Branch(child) => collect(child, path, fields),
             LayoutNode::Leaf(leaf) => fields.push(Field {
-                path: path.join("."),
+                path: path::display(path),
                 offset: leaf.coordinates.offset,
                 size: leaf.coordinates.size,
                 alignment: leaf.coordinates.alignment,
