@@ -146,6 +146,22 @@ spare = "calibration_t"
 
 Mint emits one `calibration_t` typedef. Without `bind`, Mint looks up `spare.gain` and `spare.offset`. With `bind`, supply every member exactly once, in any order. A string supplies the lookup name. A table can set `name`, replace the member's `default` or fix a `value` for that instance.
 
+#### Arrays of records
+
+Use `bind` with one complete table per element when each value has its own input name.
+
+```toml
+[config.data]
+channels = { type = "calibration_t[2]", bind = [
+    { gain = "Front gain", offset = "Front offset" },
+    { gain = "Rear gain",  offset = "Rear offset" },
+] }
+```
+
+The record count is exact. Even `calibration_t[1]` takes one table inside `bind = [...]`. A nested record array uses an array of tables under its member name.
+
+With no binding key, `channels = "calibration_t[2]"` reads flat keys such as `channels[0].gain`. References use the same zero-based paths with either form. The applied-values report contains an array of objects.
+
 ### Value conversion
 
 Mint converts inputs, defaults and literals when it builds a block. All modes reject non-finite numbers. Fixed-point storage rounds `value * 2^F` to the nearest integer, with ties going to the even integer.
@@ -287,5 +303,7 @@ Beyond [validation](#validation), header generation rejects block or macro names
 ## ABI fingerprints
 
 A fingerprint is a 64-bit value identifying a block's resolved ABI, so firmware can reject data built for a different struct shape. It covers byte order, address-unit width, aggregate shape, offsets, scalar storage sizes, alignments, array strides, scalar and fixed-point types, array dimensions, bitmap widths and ref topology: a path target contributes its address-unit offset, size, alignment and whether it is a branch or a leaf, while a literal target, and each unused reflist slot, contributes only an opaque marker. A fingerprint field contributes as an ordinary `u64`, not its target or value, so a block can store its own fingerprint and blocks can reference each other without cycles.
+
+A record array contributes its count, stride and element shape. A named record has the same fingerprint as an equivalent inline structure.
 
 The ABI name, block and field names, values, the choice between `name`, `value` and `const`, block addresses, `length` and the padding byte do not contribute. Changing any of those keeps the fingerprint; changing the struct shape changes it.

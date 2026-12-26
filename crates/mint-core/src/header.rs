@@ -351,9 +351,14 @@ impl BlockEmitter<'_, '_> {
             self.begin_field(name, node.coordinates().offset)?;
             match node {
                 LayoutNode::Record(r) => {
-                    let record = &r.instance.record;
-                    self.emit_record(record, r.coordinates.offset)?;
-                    let _ = writeln!(out, "{indent}{} {name};", record.name);
+                    self.emit_shape(
+                        &r.instance.record,
+                        r.coordinates.offset,
+                        name,
+                        &indent,
+                        out,
+                        false,
+                    )?;
                 }
                 LayoutNode::Branch(sub) => {
                     let _ = writeln!(out, "{indent}struct {{");
@@ -393,6 +398,29 @@ impl BlockEmitter<'_, '_> {
         Ok(())
     }
 
+    fn emit_shape(
+        &mut self,
+        shape: &crate::layout::record::Shape,
+        offset: usize,
+        name: &str,
+        indent: &str,
+        out: &mut String,
+        nested: bool,
+    ) -> Result<(), LayoutError> {
+        let _ = write!(out, "{indent}{} {name}", shape.element.name);
+        if let Some(len) = shape.len {
+            self.emit_dimensions(LeafDimensions::OneD { len, strict: true })?;
+            if nested {
+                let _ = write!(out, "[{len}]");
+            } else {
+                let _ = write!(out, "[{}_LEN]", self.macro_path);
+            }
+            self.field_path.push_str("[0]");
+        }
+        out.push_str(";\n");
+        self.emit_record(&shape.element, offset)
+    }
+
     fn emit_record(
         &mut self,
         record: &crate::layout::record::Record,
@@ -408,8 +436,7 @@ impl BlockEmitter<'_, '_> {
             self.begin_field(name, offset)?;
             match &member.kind {
                 Kind::Record(nested) => {
-                    self.emit_record(nested, offset)?;
-                    let _ = writeln!(fields, "  {} {name};", nested.name);
+                    self.emit_shape(nested, offset, name, "  ", &mut fields, true)?;
                 }
                 Kind::Scalar(leaf) => {
                     self.emit_dimensions(leaf.dimensions)?;

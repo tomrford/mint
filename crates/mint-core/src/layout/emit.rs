@@ -2,7 +2,8 @@ use super::abi::{EncodedScalar, EndianBytes, Endianness, ScalarAbi};
 use super::checksum;
 use super::conversions::{clamp_bitfield_value, encode_scalar};
 use super::entry::{BitmapField, BitmapFieldSource, LeafDimensions, RefWidth, bitmap_regions};
-use super::error::{LayoutError, in_field_path};
+use super::error::LayoutError;
+use super::path::{self, Segment, at_path};
 use super::resolved::{
     BoundLeafKind, LayoutNode, PlannedBlock, PlannedBranch, PlannedLeaf, StringWidth,
     ValidatedLiteral, check_1d_length, check_matrix,
@@ -68,10 +69,10 @@ impl EmitContext<'_, '_> {
     fn emit_branch<'a>(
         &mut self,
         branch: &PlannedBranch<'a>,
-        path: &mut Vec<&'a str>,
+        path: &mut Vec<Segment<'a>>,
     ) -> Result<(), LayoutError> {
         for &(name, ref node) in &branch.children {
-            path.push(name);
+            path.push(Segment::Field(name));
             match node {
                 LayoutNode::Record(r) => r.instance.record.visit(
                     &r.instance.binding,
@@ -80,7 +81,7 @@ impl EmitContext<'_, '_> {
                     &mut |path, event| {
                         if let super::record::Visit::Leaf(leaf) = event {
                             self.emit_leaf(&leaf, path)
-                                .map_err(|error| in_field_path(path, error))?;
+                                .map_err(|error| at_path(path, error))?;
                         }
                         Ok::<_, LayoutError>(())
                     },
@@ -88,14 +89,18 @@ impl EmitContext<'_, '_> {
                 LayoutNode::Branch(sub) => self.emit_branch(sub, path)?,
                 LayoutNode::Leaf(leaf) => self
                     .emit_leaf(leaf, path)
-                    .map_err(|error| in_field_path(path, error))?,
+                    .map_err(|error| at_path(path, error))?,
             }
             path.pop();
         }
         Ok(())
     }
 
-    fn emit_leaf(&mut self, leaf: &PlannedLeaf<'_>, path: &[&str]) -> Result<(), LayoutError> {
+    fn emit_leaf(
+        &mut self,
+        leaf: &PlannedLeaf<'_>,
+        path: &[Segment<'_>],
+    ) -> Result<(), LayoutError> {
         let (prefix, rest) = self.buffer.split_at_mut(leaf.coordinates.offset);
         let mut writer = LeafWriter {
             slot: Slot::new(&mut rest[..leaf.coordinates.size], leaf.scalar_abi),
@@ -174,7 +179,7 @@ struct LeafWriter<'a, 'b> {
     data_source: Option<&'b dyn DataSource>,
     value_sink: &'a mut ValueCollector,
     unused_capacity: &'a mut usize,
-    path: &'a [&'a str],
+    path: &'a [Segment<'a>],
 }
 
 impl LeafWriter<'_, '_> {
@@ -256,7 +261,7 @@ impl LeafWriter<'_, '_> {
             ))),
         }
         .map_err(|source| {
-            if name == self.path.join(".") {
+            if name == path::display(self.path) {
                 source
             } else {
                 LayoutError::InInput {

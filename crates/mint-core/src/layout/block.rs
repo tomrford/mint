@@ -1,4 +1,4 @@
-use super::entry::LeafEntry;
+use super::entry::{LeafEntry, split_dimensions};
 use super::error::LayoutError;
 use super::header::Header;
 use super::record::{Instance, Types};
@@ -195,8 +195,9 @@ impl<'de> Deserialize<'de> for Entry {
 impl Entry {
     fn parse(value: toml::Value, types: &Types) -> Result<Self, String> {
         if let toml::Value::String(field_type) = value {
-            if let Some(record) = types.get(&field_type) {
-                return Instance::new(record, None).map(Entry::Record);
+            let (base, size) = split_dimensions(&field_type)?;
+            if let Some(record) = types.get(base) {
+                return Instance::new(record, size, None).map(Entry::Record);
             }
             return field_type.try_into().map(LeafEntry::input).map(Entry::Leaf);
         }
@@ -204,8 +205,9 @@ impl Entry {
             return Err("expected a type string or field table".into());
         };
         if let Some(toml::Value::String(name)) = table.get("type") {
-            if let Some(record) = types.get(name) {
-                return Instance::new(record, Some(table)).map(Entry::Record);
+            let (base, size) = split_dimensions(name)?;
+            if let Some(record) = types.get(base) {
+                return Instance::new(record, size, Some(table)).map(Entry::Record);
             }
             return toml::Value::Table(table)
                 .try_into()

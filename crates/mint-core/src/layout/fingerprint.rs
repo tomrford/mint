@@ -40,10 +40,17 @@ fn hash_branch(
 }
 
 fn hash_record(
-    record: &super::record::Record,
+    shape: &super::record::Shape,
     base: usize,
     hasher: &mut blake3::Hasher,
 ) -> Result<(), LayoutError> {
+    let record = &shape.element;
+    if let Some(count) = shape.len {
+        // Hash a single element and its stride. The extent determines all remaining offsets.
+        hasher.update(&[2]);
+        hash_usize(count, hasher)?;
+        hash_usize(record.size, hasher)?;
+    }
     // Match the existing anonymous aggregate encoding, including absolute offsets.
     hasher.update(&[0]);
     for n in [base, record.size, record.alignment, record.members.len()] {
