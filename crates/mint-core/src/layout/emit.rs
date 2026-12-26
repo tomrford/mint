@@ -73,6 +73,18 @@ impl EmitContext<'_, '_> {
         for &(name, ref node) in &branch.children {
             path.push(name);
             match node {
+                LayoutNode::Record(r) => r.instance.record.visit(
+                    &r.instance.binding,
+                    r.coordinates.offset,
+                    path,
+                    &mut |path, event| {
+                        if let super::record::Visit::Leaf(leaf) = event {
+                            self.emit_leaf(&leaf, path)
+                                .map_err(|error| in_field_path(path, error))?;
+                        }
+                        Ok::<_, LayoutError>(())
+                    },
+                )?,
                 LayoutNode::Branch(sub) => self.emit_branch(sub, path)?,
                 LayoutNode::Leaf(leaf) => self
                     .emit_leaf(leaf, path)

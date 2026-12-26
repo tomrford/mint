@@ -39,19 +39,52 @@ fn hash_branch(
     Ok(())
 }
 
+fn hash_record(
+    record: &super::record::Record,
+    base: usize,
+    hasher: &mut blake3::Hasher,
+) -> Result<(), LayoutError> {
+    // Match the existing anonymous aggregate encoding, including absolute offsets.
+    hasher.update(&[0]);
+    for n in [base, record.size, record.alignment, record.members.len()] {
+        hash_usize(n, hasher)?;
+    }
+    for member in record.members.values() {
+        let offset = base + member.offset;
+        match &member.kind {
+            super::record::Kind::Record(record) => hash_record(record, offset, hasher)?,
+            super::record::Kind::Scalar(leaf) => {
+                hash_leaf(leaf, offset, hasher)?;
+                hasher.update(&[0]);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn hash_leaf<K>(
+    leaf: &super::resolved::LayoutLeaf<K>,
+    offset: usize,
+    hasher: &mut blake3::Hasher,
+) -> Result<(), LayoutError> {
+    hasher.update(&[1]);
+    hash_usize(offset, hasher)?;
+    hash_usize(leaf.coordinates.size, hasher)?;
+    hash_usize(leaf.coordinates.alignment, hasher)?;
+    hash_usize(leaf.scalar_abi.storage_size, hasher)?;
+    hash_usize(leaf.scalar_abi.alignment, hasher)?;
+    hash_usize(leaf.scalar_abi.array_stride, hasher)?;
+    hash_scalar(leaf.scalar_type, hasher);
+    hash_dimensions(leaf.dimensions, hasher)?;
+    Ok(())
+}
+
 fn hash_node(node: &ResolvedNode<'_>, hasher: &mut blake3::Hasher) -> Result<(), LayoutError> {
     match node {
+        LayoutNode::Record(r) => hash_record(&r.instance.record, r.coordinates.offset, hasher),
         LayoutNode::Branch(branch) => hash_branch(branch, hasher),
         LayoutNode::Leaf(leaf) => {
-            hasher.update(&[1]);
-            hash_usize(leaf.coordinates.offset, hasher)?;
-            hash_usize(leaf.coordinates.size, hasher)?;
-            hash_usize(leaf.coordinates.alignment, hasher)?;
-            hash_usize(leaf.scalar_abi.storage_size, hasher)?;
-            hash_usize(leaf.scalar_abi.alignment, hasher)?;
-            hash_usize(leaf.scalar_abi.array_stride, hasher)?;
-            hash_scalar(leaf.scalar_type, hasher);
-            hash_dimensions(leaf.dimensions, hasher)?;
+            hash_leaf(leaf, leaf.coordinates.offset, hasher)?;
             match &leaf.kind {
                 ResolvedLeafKind::Bitmap { fields, .. } => {
                     hasher.update(&[1]);

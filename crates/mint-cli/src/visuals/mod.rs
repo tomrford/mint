@@ -26,9 +26,15 @@ pub fn print_layout(block: &BlockLayout<'_>) -> Result<(), LayoutError> {
             &field.path
         };
         let (kind, storage, stride, tail) = match &field.kind {
-            FieldKind::Aggregate { tail_padding } => {
-                ("struct".to_owned(), None, None, Some(*tail_padding))
-            }
+            FieldKind::Aggregate {
+                type_name,
+                tail_padding,
+            } => (
+                type_name.unwrap_or("struct").to_owned(),
+                None,
+                None,
+                Some(*tail_padding),
+            ),
             FieldKind::Leaf {
                 scalar_type,
                 scalar_abi,
