@@ -6,8 +6,34 @@ use std::collections::HashMap;
 
 /// Top-level `[mint]` configuration section.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawMint")]
 pub struct MintConfig {
+    pub abi: Abi,
+    pub header: HeaderConfig,
+    pub checksum: HashMap<String, ChecksumConfig>,
+    /// Explicit values. See [`Config::const_value`](super::block::Config::const_value).
+    pub consts: HashMap<String, ValueSource>,
+    pub(super) types: super::record::Types,
+}
+
+impl TryFrom<RawMint> for MintConfig {
+    type Error = String;
+    fn try_from(raw: RawMint) -> Result<Self, String> {
+        Ok(Self {
+            abi: raw.abi,
+            header: raw.header,
+            checksum: raw.checksum,
+            consts: raw.consts,
+            types: super::record::resolve(raw.types, raw.abi)?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMint {
+    #[serde(default)]
+    types: toml::Table,
     pub abi: Abi,
     #[serde(default)]
     pub header: HeaderConfig,

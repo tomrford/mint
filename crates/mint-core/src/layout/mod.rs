@@ -7,6 +7,7 @@ pub(crate) mod entry;
 pub mod error;
 pub(crate) mod fingerprint;
 pub mod header;
+pub(crate) mod record;
 pub(crate) mod resolved;
 pub mod scalar_type;
 pub(crate) mod selection;
@@ -49,7 +50,7 @@ pub fn parse_toml_layout(text: &str) -> Result<Config, LayoutError> {
 }
 
 fn parse_toml_layout_with_context(text: &str, context: &str) -> Result<Config, LayoutError> {
-    toml::from_str(text)
+    Config::parse(text)
         .map_err(|e| LayoutError::FileError(format!("failed to parse {}: {}", context, e)))
 }
 
@@ -57,6 +58,7 @@ fn parse_toml_layout_with_context(text: &str, context: &str) -> Result<Config, L
 pub(crate) enum IdentifierKind {
     Block,
     Field,
+    Type,
 }
 
 impl IdentifierKind {
@@ -64,6 +66,7 @@ impl IdentifierKind {
         match self {
             Self::Block => "block",
             Self::Field => "field",
+            Self::Type => "type",
         }
     }
 }
@@ -94,7 +97,7 @@ pub(crate) fn validate_c_identifier(name: &str, kind: IdentifierKind) -> Result<
                 .next()
                 .is_some_and(|character| character.is_ascii_uppercase())
         })
-        || (kind == IdentifierKind::Block && name.starts_with('_'));
+        || (kind != IdentifierKind::Field && name.starts_with('_'));
     if reserved_underscore {
         return Err(format!("{label} name '{name}' is reserved by C"));
     }

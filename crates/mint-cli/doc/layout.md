@@ -1,4 +1,18 @@
 # Layout files
+A record can contain another record declared anywhere in the same file. Bind its members with a nested table. Recursive types are invalid because every member occupies space inside its parent.
+
+```toml
+[mint.types.axle_t]
+left = "calibration_t"
+right = "calibration_t"
+
+[config.data.axle]
+type = "axle_t"
+
+[config.data.axle.bind]
+left = { gain = "Left gain", offset = "Left offset" }
+right = { gain = "Right gain", offset = "Right offset" }
+```
 
 A layout is a TOML file describing one or more blocks. Each block is a contiguous memory region, normally one C struct stored at a known flash address. See `doc/examples/block.toml` and `doc/examples/blocks.h` in the repository for a full example.
 
@@ -95,6 +109,7 @@ Choose at most one of `value`, `const`, `bitmap`, `ref`, `checksum` or `fingerpr
 | `value` | Literal scalar, boolean, string or one-dimensional array |
 | `const` | Name of a const |
 | `name` | Data-source lookup key, matched exactly and case-sensitively |
+| `bind` | Per-member inputs for a [named record](#named-records) |
 | `default` | Fallback for the whole input, with the field's shape and conversion rules |
 | `bitmap` | Bit fields packed into one integer |
 | `ref` | Address of a field in the same block, or a literal address; an array makes a reflist |
@@ -113,6 +128,23 @@ Mint 3 removes the `size` and `SIZE` keys. Change `type = "u16", size = 8` to `t
 - Binary fixed point: `qI.F` is signed with total width `1 + I + F`; `uqI.F` is unsigned with total width `I + F`. The width must be 8, 16, 32 or 64 bits and the field is stored, aligned and byte-ordered like the integer of that width. For example `q0.15` and `uq8.8` are 16-bit and `q15.16` is 32-bit.
 
 Booleans are stored in integer types as 1 or 0.
+
+### Named records
+
+Declare a shared C struct once under `[mint.types.<name>]`. Member order determines storage. Members may be scalars, scalar arrays or other named records. Scalar and array members can declare defaults. Arrays also accept `exact_size`.
+
+```toml
+[mint.types.calibration_t]
+gain = { type = "f32", default = 1.0 }
+offset = "i16"
+
+[config.data]
+front = { type = "calibration_t", bind = { gain = "Front gain", offset = "Front offset" } }
+rear = { type = "calibration_t", bind = { gain = { name = "CTRL_R.K", default = 2.0 }, offset = { value = -1 } } }
+spare = "calibration_t"
+```
+
+Mint emits one `calibration_t` typedef. Without `bind`, Mint looks up `spare.gain` and `spare.offset`. With `bind`, supply every member exactly once, in any order. A string supplies the lookup name. A table can set `name`, replace the member's `default` or fix a `value` for that instance.
 
 ### Value conversion
 

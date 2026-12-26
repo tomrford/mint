@@ -37,6 +37,7 @@ pub struct Field<'a> {
 #[derive(Debug)]
 pub enum FieldKind<'a> {
     Aggregate {
+        type_name: Option<&'a str>,
         tail_padding: usize,
     },
     Leaf {
@@ -94,7 +95,7 @@ pub fn layout<'a>(
 
 pub(crate) fn describe<'a>(name: &'a str, plan: &PlannedBlock<'a>) -> BlockLayout<'a> {
     let mut fields = Vec::new();
-    collect(&plan.root, &mut String::new(), &mut fields);
+    collect(&plan.root, &mut Vec::new(), &mut fields);
     BlockLayout {
         name,
         abi: plan.abi,
@@ -104,31 +105,65 @@ pub(crate) fn describe<'a>(name: &'a str, plan: &PlannedBlock<'a>) -> BlockLayou
     }
 }
 
-fn collect<'a>(branch: &PlannedBranch<'a>, path: &mut String, fields: &mut Vec<Field<'a>>) {
+fn collect<'a>(branch: &PlannedBranch<'a>, path: &mut Vec<&'a str>, fields: &mut Vec<Field<'a>>) {
     let c = branch.coordinates;
     let end = branch.children.last().map_or(c.offset, |(_, child)| {
         let last = child.coordinates();
         last.offset + last.size
     });
     fields.push(Field {
-        path: path.clone(),
+        path: path.join("."),
         offset: c.offset,
         size: c.size,
         alignment: c.alignment,
         kind: FieldKind::Aggregate {
+            type_name: None,
             tail_padding: c.offset + c.size - end,
         },
     });
     let parent = path.len();
     for (name, node) in &branch.children {
-        if parent != 0 {
-            path.push('.');
-        }
-        path.push_str(name);
+        path.push(name);
         match node {
+            LayoutNode::Record(r) => {
+                use crate::layout::record::Visit;
+                let Ok(()) = r.instance.record.visit(
+                    &r.instance.binding,
+                    r.coordinates.offset,
+                    path,
+                    &mut |parts, event| {
+                        let path = parts.join(".");
+                        fields.push(match event {
+                            Visit::Record(record, offset) => Field {
+                                path,
+                                offset,
+                                size: record.size,
+                                alignment: record.alignment,
+                                kind: FieldKind::Aggregate {
+                                    type_name: Some(&record.name),
+                                    tail_padding: record.tail_padding,
+                                },
+                            },
+                            Visit::Leaf(leaf) => Field {
+                                path,
+                                offset: leaf.coordinates.offset,
+                                size: leaf.coordinates.size,
+                                alignment: leaf.coordinates.alignment,
+                                kind: FieldKind::Leaf {
+                                    scalar_type: leaf.scalar_type,
+                                    scalar_abi: leaf.scalar_abi,
+                                    dimensions: leaf.dimensions,
+                                    source: source(&leaf.kind),
+                                },
+                            },
+                        });
+                        Ok::<_, std::convert::Infallible>(())
+                    },
+                );
+            }
             LayoutNode::Branch(child) => collect(child, path, fields),
             LayoutNode::Leaf(leaf) => fields.push(Field {
-                path: path.clone(),
+                path: path.join("."),
                 offset: leaf.coordinates.offset,
                 size: leaf.coordinates.size,
                 alignment: leaf.coordinates.alignment,
