@@ -160,12 +160,16 @@ ptr = { type = "u32", ref = "controllers[1].ki" }
 "#;
 
 #[test]
-fn explicit_and_implicit_rows_produce_the_same_interleaved_array() {
+fn record_rows_and_columns_produce_the_same_interleaved_array() {
     let mut fingerprints = Vec::new();
     for (bindings, json) in [
         (
             r#"bind = [{kp = "A P", ki = "A I"}, {ki = {value = -3}, kp = "B P"}]"#,
             r#"{"Default":{"A P":11,"A I":2,"B P":33}}"#,
+        ),
+        (
+            r#"bind_columns = {ki = "I", kp = "P"}"#,
+            r#"{"Default":{"P":[11,33],"I":[2,-3]}}"#,
         ),
         (
             "",
@@ -260,4 +264,48 @@ ptr={ type="u32", ref="axes[1].loop_cfg[0].ki" }
         let cfg = layout::parse_toml_layout(&toml.replace("axes[1].loop_cfg[0].ki", bad)).unwrap();
         assert!(fingerprint::calculate(&cfg).is_err());
     }
+}
+
+#[test]
+fn a_single_record_array_still_requires_one_row_or_a_full_column() {
+    let layout = CONTROLLERS
+        .replace("[2]", "[1]")
+        .replace("controllers[1]", "controllers[0]");
+    for bad in [
+        r#"bind = {kp="P",ki="I"}"#,
+        "bind = []",
+        r#"bind_columns = {kp="P"}"#,
+        r#"bind = [{kp="P",ki="I"}], bind_columns = {kp="P",ki="I"}"#,
+    ] {
+        assert!(
+            layout::parse_toml_layout(&layout.replace("BINDINGS", bad)).is_err(),
+            "{bad}"
+        );
+    }
+    let config =
+        layout::parse_toml_layout(&layout.replace("BINDINGS", r#"bind_columns = {kp="P",ki="I"}"#))
+            .unwrap();
+    let layouts = [NamedLayout {
+        name: "cal.toml".into(),
+        config,
+    }];
+    let plan = PreparedBuild::new(&layouts, &[BlockSelector::all("cal.toml")]).unwrap();
+    let build = |p: &str| {
+        let source = JsonDataSource::from_str(
+            &format!(r#"{{"Default":{{"P":{p}}}}}"#),
+            &["Default".into()],
+        )
+        .unwrap();
+        plan.build(Some(&source), BuildOptions::default())
+    };
+    let fields = plan.inspect().next().unwrap().1.fields;
+    assert!(fields.iter().any(|field| field.path == "controllers[0].kp" &&
+        matches!(&field.kind, mint_core::inspect::FieldKind::Leaf{source:mint_core::inspect::Source::Column {name, index:0,len:1,..},..} if *name=="P")));
+    for p in ["[]", "[1,2]", "1"] {
+        assert!(build(p).is_err(), "{p}");
+    }
+    assert_eq!(
+        &build("[42]").unwrap().ranges[0].bytestream[..6],
+        &[42, 0, 0, 0, 253, 255]
+    );
 }

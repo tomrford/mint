@@ -58,6 +58,12 @@ pub enum FieldKind<'a> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Source<'a> {
+    Column {
+        name: &'a str,
+        index: usize,
+        len: usize,
+        default: Option<&'a InputValue>,
+    },
     Input {
         name: Cow<'a, str>,
         default: Option<&'a InputValue>,
@@ -202,6 +208,12 @@ fn collect<'a>(
 
 fn source<'a>(kind: &BoundLeafKind<'a>) -> Source<'a> {
     match kind {
+        BoundLeafKind::Column(c) => Source::Column {
+            name: c.name,
+            index: c.index,
+            len: c.len,
+            default: c.default,
+        },
         BoundLeafKind::DataSource { name, default } => Source::Input {
             name: name.clone(),
             default: *default,

@@ -191,6 +191,7 @@ struct RawInstance {
     #[serde(rename = "type")]
     _name: String,
     bind: Option<toml::Value>,
+    bind_columns: Option<std::collections::HashMap<String, String>>,
 }
 
 impl Instance {
@@ -204,9 +205,11 @@ impl Instance {
             .transpose()
             .map_err(|e: toml::de::Error| e.to_string())?;
         let record = Shape::new(Arc::clone(record), size)?;
-        let binding = match raw.and_then(|r| r.bind) {
-            Some(fields) => record.bind(fields)?,
-            None => Binding::Implicit,
+        let binding = match raw.map(|r| (r.bind, r.bind_columns)).unwrap_or_default() {
+            (Some(_), Some(_)) => return Err("choose either bind or bind_columns".into()),
+            (Some(fields), None) => record.bind(fields)?,
+            (None, Some(columns)) => record.bind_columns(columns)?,
+            (None, None) => Binding::Implicit,
         };
         Ok(Self { record, binding })
     }
@@ -217,6 +220,7 @@ pub(crate) enum Binding {
     Implicit,
     Fields(Vec<Binding>),
     Rows(Vec<Binding>),
+    Column { name: String, len: usize },
     Input(Input),
     Fixed(ValidatedLiteral<'static>),
 }
@@ -335,6 +339,31 @@ impl Shape {
         })
     }
 
+    fn bind_columns(
+        &self,
+        mut names: std::collections::HashMap<String, String>,
+    ) -> Result<Binding, String> {
+        let len = self.len.ok_or("bind_columns requires a record array")?;
+        let mut fields = Vec::with_capacity(self.element.members.len());
+        for (key, member) in &self.element.members {
+            if !matches!(&member.kind,Kind::Scalar(leaf) if matches!(leaf.dimensions,resolved::LeafDimensions::Scalar))
+            {
+                return Err(format!(
+                    "bind_columns requires scalar members, but '{}.{key}' is an aggregate",
+                    self.element.name
+                ));
+            }
+            let name = names
+                .remove(key)
+                .ok_or_else(|| format!("missing column binding '{key}'"))?;
+            fields.push(Binding::Column { name, len });
+        }
+        if let Some(extra) = names.keys().min() {
+            return Err(format!("unknown column binding '{extra}'"));
+        }
+        Ok(Binding::Fields(fields))
+    }
+
     fn bind(&self, value: toml::Value) -> Result<Binding, String> {
         match (self.len, value) {
             (None, toml::Value::Table(fields)) => self.element.bind(fields),
@@ -367,7 +396,7 @@ impl Shape {
         f: &mut impl FnMut(&[Segment<'_>], Visit<'a>) -> Result<(), E>,
     ) -> Result<(), E> {
         let Some(len) = self.len else {
-            return self.element.visit(binding, base, path, f);
+            return self.element.visit(binding, 0, base, path, f);
         };
         f(path, Visit::Array(self, base, len))?;
         for index in 0..len {
@@ -377,11 +406,19 @@ impl Shape {
                 _ => binding,
             };
             self.element
-                .visit(row, base + index * self.element.size, path, f)?;
+                .visit(row, index, base + index * self.element.size, path, f)?;
             path.pop();
         }
         Ok(())
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Column<'a> {
+    pub name: &'a str,
+    pub index: usize,
+    pub len: usize,
+    pub default: Option<&'a InputValue>,
 }
 
 pub(crate) enum Visit<'a> {
@@ -391,9 +428,10 @@ pub(crate) enum Visit<'a> {
 }
 
 impl Record {
-    pub(crate) fn visit<'a, E>(
+    fn visit<'a, E>(
         &'a self,
         binding: &'a Binding,
+        index: usize,
         base: usize,
         path: &mut Vec<Segment<'a>>,
         f: &mut impl FnMut(&[Segment<'_>], Visit<'a>) -> Result<(), E>,
@@ -407,6 +445,12 @@ impl Record {
                 Kind::Record(record) => record.visit(binding, offset, path, f)?,
                 Kind::Scalar(leaf) => {
                     let kind = match binding {
+                        Binding::Column { name, len } => resolved::BoundLeafKind::Column(Column {
+                            name,
+                            len: *len,
+                            index,
+                            default: leaf.kind.as_ref(),
+                        }),
                         Binding::Fixed(value) => resolved::BoundLeafKind::Literal(match value {
                             ValidatedLiteral::Scalar(v) => {
                                 ValidatedLiteral::Scalar(Cow::Borrowed(v))
