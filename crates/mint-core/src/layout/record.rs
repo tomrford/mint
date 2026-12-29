@@ -43,7 +43,6 @@ pub(super) type Types = IndexMap<String, Arc<Record>>;
 #[derive(Debug)]
 pub(crate) struct Record {
     pub name: String,
-    pub abi: Abi,
     pub members: IndexMap<String, Member>,
     pub size: usize,
     pub alignment: usize,
@@ -145,8 +144,7 @@ fn resolve_type(
             }
             Kind::Record(record)
         } else {
-            let entry: Entry = value
-                .try_into()
+            let entry = Entry::parse(value, &Types::new())
                 .map_err(|e| format!("member '{name}.{key}': {e}"))?;
             let Entry::Leaf(leaf) = entry else {
                 return Err(format!("expected a type for '{name}.{key}'"));
@@ -182,7 +180,6 @@ fn resolve_type(
         .map_err(|e| format!("record '{name}': {e}"))?;
     let record = Arc::new(Record {
         name: name.to_owned(),
-        abi,
         members,
         size: coords.size,
         alignment: coords.alignment,

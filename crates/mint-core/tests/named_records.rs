@@ -60,6 +60,13 @@ ptr = { type = "u32", ref = "rear.offset" }
         config,
     }];
     let plan = PreparedBuild::new(&layouts, &[BlockSelector::all("cal.toml")]).unwrap();
+    let (_, block) = plan.inspect().next().unwrap();
+    assert!(
+        block
+            .fields
+            .iter()
+            .any(|f| f.path == "rear.offset" && f.offset == 16)
+    );
     let header = plan.header().unwrap();
     assert_eq!(header.matches("} calibration_t;").count(), 1);
     assert!(header.contains("calibration_t front;"));
@@ -90,35 +97,25 @@ ptr = { type = "u32", ref = "rear.offset" }
 }
 
 #[test]
-fn layouts_deserialize_from_toml_values_without_source_spans() {
-    let value = toml::from_str::<toml::Value>(LAYOUT).unwrap();
-    let config: layout::block::Config = value.try_into().unwrap();
-    let fields = mint_core::inspect::layout(&config, None).unwrap();
-    assert!(
-        fields[0]
-            .fields
-            .iter()
-            .any(|f| f.path == "rear.offset" && f.offset == 16)
-    );
-}
-
-#[test]
-fn combining_blocks_cannot_alias_distinct_definitions_of_the_same_c_type() {
-    let mut config = layout::parse_toml_layout(LAYOUT).unwrap();
-    let other =
-        layout::parse_toml_layout(&LAYOUT.replace("f32", "u32").replace("0x8000", "0x9000"))
-            .unwrap();
-    config
-        .blocks
-        .insert("other".into(), other.blocks.into_values().next().unwrap());
-    let layouts = [NamedLayout {
-        name: "combined".into(),
-        config,
-    }];
-    let header =
-        mint_core::header::generate_from_layouts(&layouts, &[BlockSelector::all("combined")]);
+fn combined_header_rejects_distinct_definitions_of_the_same_c_type() {
+    let other = LAYOUT
+        .replace("[config.", "[other.")
+        .replace("f32", "u32")
+        .replace("0x8000", "0x9000");
+    let layouts =
+        [("cal.toml", LAYOUT), ("other.toml", other.as_str())].map(|(name, text)| NamedLayout {
+            name: name.into(),
+            config: layout::parse_toml_layout(text).unwrap(),
+        });
+    let blocks = layouts
+        .each_ref()
+        .map(|layout| BlockSelector::all(&layout.name));
+    let header = mint_core::header::generate_from_layouts(&layouts, &blocks);
     let error = common::error_chain(&header.unwrap_err());
-    assert!(error.contains("calibration_t"), "{error}");
+    assert!(
+        error.contains("duplicate C type name 'calibration_t'"),
+        "{error}"
+    );
 }
 
 #[test]

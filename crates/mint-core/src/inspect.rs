@@ -1,7 +1,7 @@
 //! Inspect resolved storage and parameter uses without loading any data.
 pub use crate::build::LayoutStats;
+use crate::layout::Layout;
 use crate::layout::abi::{Abi, ScalarAbi};
-use crate::layout::block::Config;
 pub use crate::layout::entry::LeafDimensions as Dimensions;
 use crate::layout::entry::bitmap_regions;
 use crate::layout::error::LayoutError;
@@ -89,7 +89,7 @@ pub struct BitField<'a> {
 /// Inspect one block, or all blocks in declaration order. Performs the same
 /// layout resolution and binding as header generation without requiring a data source.
 pub fn layout<'a>(
-    config: &'a Config,
+    config: &'a Layout,
     block: Option<&str>,
 ) -> Result<Vec<BlockLayout<'a>>, LayoutError> {
     let roots = select_blocks(config, block, None)?;

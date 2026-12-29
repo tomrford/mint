@@ -495,11 +495,7 @@ impl Storage {
         }
     }
 
-    pub fn validate_ref(&self, source: &RefSource) -> Result<(), LayoutError> {
-        self.validate_ref_typed(source).map(|_| ())
-    }
-
-    pub(crate) fn validate_ref_typed<'a>(
+    pub(crate) fn validate_ref<'a>(
         &self,
         source: &'a RefSource,
     ) -> Result<ValidatedRef<'a>, LayoutError> {

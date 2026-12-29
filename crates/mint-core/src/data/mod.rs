@@ -9,7 +9,9 @@ use error::DataError;
 pub use excel::{ExcelDataSource, ExcelDataSourceOptions};
 pub use json::JsonDataSource;
 
-/// Values retrieved by layout field name.
+/// Values retrieved by input name. An explicit binding can differ from the
+/// field path. A column supplies an entire array, while each named bitmap
+/// region supplies a scalar.
 /// Return [`DataError::MissingValue`] for absent inputs to allow layout defaults.
 pub trait DataSource: Sync {
     /// Retrieves a single numeric or boolean value.

@@ -131,8 +131,7 @@ enum MacroOrigin {
 
 struct NameRegistry {
     block_prefixes: HashMap<String, String>,
-    // Blocks can be moved between parsed layouts. Only the same shared
-    // declaration may reuse a typedef, even when the layout path matches.
+    // Reuse a typedef only for instances of the same declaration.
     typedefs: HashMap<String, Option<Arc<Record>>>,
     macros: HashMap<String, MacroOrigin>,
     members: HashSet<String>,

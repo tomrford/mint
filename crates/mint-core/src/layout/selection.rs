@@ -1,4 +1,4 @@
-use super::block::{Block, Config};
+use super::block::{Block, Layout};
 use super::error::LayoutError;
 use super::fingerprint::fingerprint;
 use super::resolved::{PlannedBlock, ResolvedLayout, StagedBlock};
@@ -55,7 +55,7 @@ impl BlockSelector {
 #[derive(Debug)]
 pub struct NamedLayout {
     pub name: PathBuf,
-    pub config: Config,
+    pub config: Layout,
 }
 
 pub(crate) struct FileSelection<'a> {
@@ -217,7 +217,7 @@ impl PreparedSelection<'_> {
 }
 
 pub(crate) fn select_block<'a>(
-    config: &'a Config,
+    config: &'a Layout,
     name: &str,
     path: Option<&Path>,
 ) -> Result<(&'a str, &'a Block), LayoutError> {
@@ -229,7 +229,7 @@ pub(crate) fn select_block<'a>(
 }
 
 pub(crate) fn select_blocks<'a>(
-    config: &'a Config,
+    config: &'a Layout,
     name: Option<&str>,
     path: Option<&Path>,
 ) -> Result<&'a Slice<String, Block>, LayoutError> {
@@ -243,7 +243,7 @@ pub(crate) fn select_blocks<'a>(
     Ok(&config.blocks[index..=index])
 }
 
-fn block_not_found(config: &Config, name: &str, path: Option<&Path>) -> LayoutError {
+fn block_not_found(config: &Layout, name: &str, path: Option<&Path>) -> LayoutError {
     let origin = path
         .map(|path| format!(" in '{}'", path.display()))
         .unwrap_or_default();
@@ -254,19 +254,19 @@ fn block_not_found(config: &Config, name: &str, path: Option<&Path>) -> LayoutEr
 }
 
 pub(crate) struct PlannedLayout<'a> {
-    pub(crate) config: &'a Config,
+    pub(crate) config: &'a Layout,
     pub(crate) blocks: IndexMap<&'a str, PlannedBlock<'a>>,
 }
 
 struct StagedLayout<'a> {
-    config: &'a Config,
+    config: &'a Layout,
     blocks: IndexMap<&'a str, StagedBlock<'a>>,
     fingerprints: IndexMap<&'a str, u64>,
 }
 
 /// Validate selected blocks and compute the fingerprints required by `roots`.
 fn stage_layout<'a>(
-    config: &'a Config,
+    config: &'a Layout,
     roots: impl IntoIterator<Item = (&'a str, &'a Block)>,
     hash_roots: bool,
 ) -> Result<StagedLayout<'a>, LayoutError> {
@@ -324,7 +324,7 @@ fn stage_layout<'a>(
 
 /// Validate selected blocks and bind every resolved fingerprint into their IR.
 pub(crate) fn plan_layout<'a>(
-    config: &'a Config,
+    config: &'a Layout,
     roots: impl IntoIterator<Item = (&'a str, &'a Block)>,
 ) -> Result<PlannedLayout<'a>, LayoutError> {
     let staged = stage_layout(config, roots, false)?;
@@ -346,7 +346,7 @@ pub(crate) fn plan_layout<'a>(
 
 /// Validate selected blocks and return their own ABI fingerprints in input order.
 pub(crate) fn calculate_fingerprints<'a>(
-    config: &'a Config,
+    config: &'a Layout,
     roots: impl IntoIterator<Item = (&'a str, &'a Block)>,
 ) -> Result<Vec<(&'a str, u64)>, LayoutError> {
     let staged = stage_layout(config, roots, true)?;
@@ -367,7 +367,7 @@ pub(crate) fn calculate_fingerprints<'a>(
         .collect()
 }
 
-fn block_names(config: &Config) -> String {
+fn block_names(config: &Layout) -> String {
     config
         .blocks
         .keys()

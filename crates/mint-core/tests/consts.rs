@@ -56,9 +56,8 @@ len = { const = "block.length", type = "u32" }
 
     assert_eq!(bytes, expected);
 
-    let mut config = mint_core::layout::parse_toml_layout(&toml).expect("layout parses");
-    config.blocks["block"].header.start_address = 0x2000;
-    config.blocks["block"].header.length = 0x80;
+    let edited = toml.replace("0x1000", "0x2000").replace("0x40", "0x80");
+    let config = mint_core::layout::parse_toml_layout(&edited).expect("layout parses");
     let artifact =
         mint_core::build::build_from_layouts(mint_core::build::BuildFromLayoutsRequest {
             layouts: vec![mint_core::build::NamedLayout {

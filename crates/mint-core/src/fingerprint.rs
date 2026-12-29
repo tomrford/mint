@@ -1,5 +1,5 @@
 use crate::layout;
-use crate::layout::block::Config;
+use crate::layout::Layout;
 use crate::layout::error::LayoutError;
 use crate::layout::selection::{
     BlockSelector, calculate_fingerprints, select_block, select_blocks,
@@ -22,13 +22,13 @@ impl BlockFingerprint {
 }
 
 /// Calculate every block fingerprint in declaration order.
-pub fn calculate(config: &Config) -> Result<Vec<BlockFingerprint>, LayoutError> {
+pub fn calculate(config: &Layout) -> Result<Vec<BlockFingerprint>, LayoutError> {
     calculate_selected(config, None, None)
 }
 
 /// Calculate one block's fingerprint, fully validating that block and resolving
 /// the ABIs of its fingerprint targets.
-pub fn calculate_block(config: &Config, name: &str) -> Result<BlockFingerprint, LayoutError> {
+pub fn calculate_block(config: &Layout, name: &str) -> Result<BlockFingerprint, LayoutError> {
     let (block_name, block) = select_block(config, name, None)?;
     let fingerprints = calculate_fingerprints(config, [(block_name, block)])?;
     let Some((block, value)) = fingerprints.into_iter().next() else {
@@ -52,7 +52,7 @@ pub fn load(selector: &BlockSelector) -> Result<Vec<BlockFingerprint>, LayoutErr
 }
 
 fn calculate_selected(
-    config: &Config,
+    config: &Layout,
     name: Option<&str>,
     path: Option<&Path>,
 ) -> Result<Vec<BlockFingerprint>, LayoutError> {

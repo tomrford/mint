@@ -1,29 +1,29 @@
 pub mod abi;
-pub mod block;
+mod block;
 pub(crate) mod checksum;
 mod conversions;
 pub(crate) mod emit;
 pub(crate) mod entry;
 pub mod error;
 pub(crate) mod fingerprint;
-pub mod header;
+mod header;
 pub(crate) mod path;
 pub(crate) mod record;
 pub(crate) mod resolved;
 pub mod scalar_type;
 pub(crate) mod selection;
-pub mod settings;
+pub(crate) mod settings;
 pub(crate) mod used_values;
 pub mod value;
 
-use block::Config;
+pub use block::Layout;
 use error::LayoutError;
 use std::path::Path;
 
 /// Largest resolved block payload Mint materializes in octets.
 pub const MAX_RESOLVED_BLOCK_SIZE: usize = 256 * 1024 * 1024;
 
-pub fn load_layout(filename: impl AsRef<Path>) -> Result<Config, LayoutError> {
+pub fn load_layout(filename: impl AsRef<Path>) -> Result<Layout, LayoutError> {
     let filename = filename.as_ref();
     let text = std::fs::read_to_string(filename).map_err(|error| {
         LayoutError::FileError(format!(
@@ -46,12 +46,12 @@ pub fn load_layout(filename: impl AsRef<Path>) -> Result<Config, LayoutError> {
     }
 }
 
-pub fn parse_toml_layout(text: &str) -> Result<Config, LayoutError> {
+pub fn parse_toml_layout(text: &str) -> Result<Layout, LayoutError> {
     parse_toml_layout_with_context(text, "TOML layout")
 }
 
-fn parse_toml_layout_with_context(text: &str, context: &str) -> Result<Config, LayoutError> {
-    Config::parse(text)
+fn parse_toml_layout_with_context(text: &str, context: &str) -> Result<Layout, LayoutError> {
+    Layout::parse(text)
         .map_err(|e| LayoutError::FileError(format!("failed to parse {}: {}", context, e)))
 }
 
