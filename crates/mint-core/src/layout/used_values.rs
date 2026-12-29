@@ -97,20 +97,26 @@ fn insert_value(
         ));
     };
     if path.len() == 1 {
-        if root.contains_key(key) {
+        let serde_json::map::Entry::Vacant(entry) = root.entry(key.to_owned()) else {
             return Err(LayoutError::DataValueExportFailed(format!(
                 "Duplicate value path '{}'.",
                 path::display(path)
             )));
-        }
-        root.insert(key.to_owned(), value);
+        };
+        entry.insert(value);
         return Ok(());
     }
 
+    // Most parent keys recur for every field in a record array. Borrow on hits.
+    let entry = if let Some(entry) = root.get_mut(key) {
+        entry
+    } else {
+        root.entry(key.to_owned()).or_insert_with(|| match path[1] {
+            Segment::Index(_) => Value::Array(Vec::new()),
+            Segment::Field(_) => Value::Object(Map::new()),
+        })
+    };
     if let Segment::Index(index) = path[1] {
-        let entry = root
-            .entry(key.to_owned())
-            .or_insert_with(|| Value::Array(Vec::new()));
         if let Value::Array(rows) = entry {
             if index == rows.len() {
                 rows.push(Value::Object(Map::new()));
@@ -124,9 +130,6 @@ fn insert_value(
             path::display(path)
         )));
     }
-    let entry = root
-        .entry(key.to_owned())
-        .or_insert_with(|| Value::Object(Map::new()));
 
     match entry {
         Value::Object(child) => insert_value(child, &path[1..], value),

@@ -248,7 +248,8 @@ pub(crate) enum ValidatedLiteral<'a> {
 pub(crate) enum BoundLeafKind<'a, F = u64> {
     Column(super::record::Column<'a>),
     DataSource {
-        name: Cow<'a, str>,
+        // Unnamed record members use the current path, including any row indices.
+        name: Option<Cow<'a, str>>,
         default: Option<&'a InputValue>,
     },
     Bitmap {
@@ -830,7 +831,10 @@ fn stage_leaf<'a>(
                 .as_deref()
                 .map(Cow::Borrowed)
                 .unwrap_or_else(|| Cow::Owned(path.join(".")));
-            Ok(BoundLeafKind::DataSource { name, default })
+            Ok(BoundLeafKind::DataSource {
+                name: Some(name),
+                default,
+            })
         }
         ResolvedLeafKind::Bitmap {
             width,

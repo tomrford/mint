@@ -15,7 +15,7 @@ use crate::build::ConversionMode;
 use crate::data::DataSource;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 
 pub(crate) struct BuildOutput {
     pub(crate) bytestream: Vec<u8>,
@@ -27,7 +27,8 @@ struct EmitContext<'a, 'b> {
     endianness: Endianness,
     conversion: ConversionMode,
     data_source: Option<&'a dyn DataSource>,
-    columns: HashMap<String, Option<Vec<DataValue>>>,
+    columns: HashMap<&'a str, Option<Vec<DataValue>>>,
+    input_name: String,
     buffer: Vec<u8>,
     unused_capacity: usize,
     checksum_values: Vec<u32>,
@@ -54,6 +55,7 @@ pub(crate) fn emit_block(
         conversion,
         data_source,
         columns: HashMap::new(),
+        input_name: String::new(),
         buffer,
         unused_capacity: 0,
         checksum_values: Vec::new(),
@@ -68,8 +70,8 @@ pub(crate) fn emit_block(
     })
 }
 
-impl EmitContext<'_, '_> {
-    fn emit_branch<'a>(
+impl<'a> EmitContext<'a, '_> {
+    fn emit_branch(
         &mut self,
         branch: &PlannedBranch<'a>,
         path: &mut Vec<Segment<'a>>,
@@ -101,7 +103,7 @@ impl EmitContext<'_, '_> {
 
     fn emit_leaf(
         &mut self,
-        leaf: &PlannedLeaf<'_>,
+        leaf: &PlannedLeaf<'a>,
         path: &[Segment<'_>],
     ) -> Result<(), LayoutError> {
         let (prefix, rest) = self.buffer.split_at_mut(leaf.coordinates.offset);
@@ -126,6 +128,10 @@ impl EmitContext<'_, '_> {
                     })
             }
             BoundLeafKind::DataSource { name, default } => {
+                let name = name.as_deref().unwrap_or_else(|| {
+                    path::write(path, &mut self.input_name);
+                    &self.input_name
+                });
                 writer.emit_data_source(name, *default, leaf.scalar_type, leaf.dimensions)
             }
             BoundLeafKind::Bitmap {
@@ -184,30 +190,33 @@ impl EmitContext<'_, '_> {
     }
 }
 
-fn column_value<'a>(
-    columns: &'a mut HashMap<String, Option<Vec<DataValue>>>,
+fn column_value<'a, 'layout>(
+    columns: &'a mut HashMap<&'layout str, Option<Vec<DataValue>>>,
     source: Option<&dyn DataSource>,
-    column: super::record::Column<'a>,
+    column: super::record::Column<'layout>,
 ) -> Result<&'a DataValue, LayoutError> {
     let name = column.name;
     let default = column.default;
     // Data sources return owned arrays. Fetch each column only once per block build.
-    if !columns.contains_key(name) {
-        let values = match source.map(|source| source.retrieve_1d_array_or_string(name)) {
-            Some(Ok(ValueSource::Array(values))) => Some(values),
-            Some(Ok(_)) => {
-                return Err(LayoutError::DataValueExportFailed(format!(
-                    "column '{name}' must be an array"
-                )));
-            }
-            Some(Err(error)) if !error.is_missing() || default.is_none() => {
-                return Err(error.into());
-            }
-            _ => None,
-        };
-        columns.insert(name.to_owned(), values);
-    }
-    match (&columns[name], default) {
+    let values = match columns.entry(name) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => {
+            let loaded = match source.map(|source| source.retrieve_1d_array_or_string(name)) {
+                Some(Ok(ValueSource::Array(values))) => Some(values),
+                Some(Ok(_)) => {
+                    return Err(LayoutError::DataValueExportFailed(format!(
+                        "column '{name}' must be an array"
+                    )));
+                }
+                Some(Err(error)) if !error.is_missing() || default.is_none() => {
+                    return Err(error.into());
+                }
+                _ => None,
+            };
+            entry.insert(loaded)
+        }
+    };
+    match (values.as_deref(), default) {
         (Some(values), _) if values.len() == column.len => Ok(&values[column.index]),
         (Some(values), _) => Err(LayoutError::DataValueExportFailed(format!(
             "column '{name}' expects {} values, got {}",
@@ -454,10 +463,11 @@ impl LeafWriter<'_, '_> {
         scalar_type: ScalarType,
         data: &[Vec<DataValue>],
     ) -> Result<(), LayoutError> {
-        let mut applied = Vec::new();
+        let capture = self.value_sink.enabled();
+        let mut applied = Vec::with_capacity(if capture { data.len() } else { 0 });
         for (index, values) in data.iter().enumerate() {
             let row = self.emit_row(scalar_type, values, Some(index))?;
-            if self.value_sink.enabled() {
+            if capture {
                 applied.push(Value::Array(row));
             }
         }

@@ -2,7 +2,7 @@ use super::abi::Abi;
 use super::block::Entry;
 use super::entry::split_dimensions;
 use super::entry::{EntrySource, Input, SizeSource, parse_default};
-use super::path::{self, Segment};
+use super::path::Segment;
 use super::resolved::{self, LayoutLeaf, ResolvedCoordinates, ValidatedLiteral};
 use super::value::{InputValue, ValueSource};
 use super::{IdentifierKind, scalar_type::ScalarType, validate_c_identifier};
@@ -506,15 +506,11 @@ impl Record {
                             },
                         }),
                         Binding::Input(input) => resolved::BoundLeafKind::DataSource {
-                            name: input
-                                .name
-                                .as_deref()
-                                .map(Cow::Borrowed)
-                                .unwrap_or_else(|| Cow::Owned(path::display(path))),
+                            name: input.name.as_deref().map(Cow::Borrowed),
                             default: input.default.as_ref().or(leaf.kind.as_ref()),
                         },
                         Binding::Implicit => resolved::BoundLeafKind::DataSource {
-                            name: Cow::Owned(path::display(path)),
+                            name: None,
                             default: leaf.kind.as_ref(),
                         },
                         Binding::Fields(_) | Binding::Rows(_) => unreachable!(),

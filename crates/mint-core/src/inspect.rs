@@ -10,7 +10,9 @@ pub use crate::layout::entry::LeafDimensions as Dimensions;
 use crate::layout::entry::bitmap_regions;
 use crate::layout::error::LayoutError;
 use crate::layout::path::{self, Segment};
-use crate::layout::resolved::{BoundLeafKind, LayoutNode, PlannedBlock, PlannedBranch};
+use crate::layout::resolved::{
+    BoundLeafKind, LayoutNode, PlannedBlock, PlannedBranch, PlannedLeaf,
+};
 use crate::layout::scalar_type::ScalarType;
 use crate::layout::selection::{plan_layout, select_blocks};
 use crate::layout::value::InputValue;
@@ -187,43 +189,21 @@ fn collect<'a>(
                                     tail_padding: record.tail_padding,
                                 },
                             },
-                            Visit::Leaf(leaf) => Field {
-                                path,
-                                offset: leaf.coordinates.offset,
-                                size: leaf.coordinates.size,
-                                alignment: leaf.coordinates.alignment,
-                                kind: FieldKind::Leaf {
-                                    scalar_type: leaf.scalar_type,
-                                    scalar_abi: leaf.scalar_abi,
-                                    dimensions: leaf.dimensions,
-                                    source: source(&leaf.kind),
-                                },
-                            },
+                            Visit::Leaf(leaf) => describe_leaf(path, &leaf),
                         });
                         Ok::<_, std::convert::Infallible>(())
                     },
                 );
             }
             LayoutNode::Branch(child) => collect(child, path, fields),
-            LayoutNode::Leaf(leaf) => fields.push(Field {
-                path: path::display(path),
-                offset: leaf.coordinates.offset,
-                size: leaf.coordinates.size,
-                alignment: leaf.coordinates.alignment,
-                kind: FieldKind::Leaf {
-                    scalar_type: leaf.scalar_type,
-                    scalar_abi: leaf.scalar_abi,
-                    dimensions: leaf.dimensions,
-                    source: source(&leaf.kind),
-                },
-            }),
+            LayoutNode::Leaf(leaf) => fields.push(describe_leaf(path::display(path), leaf)),
         }
         path.truncate(parent);
     }
 }
 
-fn source<'a>(kind: &BoundLeafKind<'a>) -> Source<'a> {
-    match kind {
+fn describe_leaf<'a>(path: String, leaf: &PlannedLeaf<'a>) -> Field<'a> {
+    let source = match &leaf.kind {
         BoundLeafKind::Column(c) => Source::Column {
             name: c.name,
             index: c.index,
@@ -231,7 +211,7 @@ fn source<'a>(kind: &BoundLeafKind<'a>) -> Source<'a> {
             default: c.default,
         },
         BoundLeafKind::DataSource { name, default } => Source::Input {
-            name: name.clone(),
+            name: name.clone().unwrap_or_else(|| Cow::Owned(path.clone())),
             default: *default,
         },
         BoundLeafKind::Bitmap { fields, .. } => Source::Bitmap(
@@ -247,5 +227,17 @@ fn source<'a>(kind: &BoundLeafKind<'a>) -> Source<'a> {
         BoundLeafKind::Ref { .. } | BoundLeafKind::RefList { .. } => Source::Reference,
         BoundLeafKind::Checksum(_) => Source::Checksum,
         BoundLeafKind::Fingerprint(_) => Source::Fingerprint,
+    };
+    Field {
+        path,
+        offset: leaf.coordinates.offset,
+        size: leaf.coordinates.size,
+        alignment: leaf.coordinates.alignment,
+        kind: FieldKind::Leaf {
+            scalar_type: leaf.scalar_type,
+            scalar_abi: leaf.scalar_abi,
+            dimensions: leaf.dimensions,
+            source,
+        },
     }
 }

@@ -86,6 +86,14 @@ impl JsonDataSource {
             )),
         }
     }
+
+    fn array_values(values: &[Value]) -> Result<Vec<DataValue>, DataError> {
+        let mut row = Vec::with_capacity(values.len());
+        for value in values {
+            row.push(Self::value_to_data_value(value)?);
+        }
+        Ok(row)
+    }
 }
 
 impl DataSource for JsonDataSource {
@@ -103,10 +111,7 @@ impl DataSource for JsonDataSource {
 
     fn retrieve_1d_array_or_string(&self, name: &str) -> Result<ValueSource, DataError> {
         DataError::while_retrieving(name, || match self.lookup(name)? {
-            Value::Array(arr) => {
-                let items: Result<Vec<_>, _> = arr.iter().map(Self::value_to_data_value).collect();
-                Ok(ValueSource::Array(items?))
-            }
+            Value::Array(arr) => Self::array_values(arr).map(ValueSource::Array),
             Value::String(s) => Ok(ValueSource::Single(DataValue::Str(s.clone()))),
             _ => Err(DataError::RetrievalError(
                 "expected array or string for 1D array".to_owned(),
@@ -122,17 +127,16 @@ impl DataSource for JsonDataSource {
                 ));
             };
 
-            outer
-                .iter()
-                .map(|row_val| {
-                    let Value::Array(inner) = row_val else {
-                        return Err(DataError::RetrievalError(
-                            "expected array for 2D array row".to_owned(),
-                        ));
-                    };
-                    inner.iter().map(Self::value_to_data_value).collect()
-                })
-                .collect()
+            let mut rows = Vec::with_capacity(outer.len());
+            for row in outer {
+                let Value::Array(inner) = row else {
+                    return Err(DataError::RetrievalError(
+                        "expected array for 2D array row".to_owned(),
+                    ));
+                };
+                rows.push(Self::array_values(inner)?);
+            }
+            Ok(rows)
         })
     }
 }
