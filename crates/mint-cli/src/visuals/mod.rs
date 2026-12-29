@@ -2,9 +2,9 @@ use comfy_table::{
     Attribute, Cell, CellAlignment, ContentArrangement, Table,
     presets::{ASCII_FULL_CONDENSED, NOTHING},
 };
-use mint_core::build::BuildStats;
+use mint_core::BuildStats;
+use mint_core::error::LayoutError;
 use mint_core::inspect::{BlockLayout, Dimensions, FieldKind};
-use mint_core::layout::error::LayoutError;
 
 pub fn print_layout(block: &BlockLayout<'_>) -> Result<(), LayoutError> {
     let word_addressed = block.abi.address_unit_octets() > 1;
@@ -97,14 +97,14 @@ pub fn print_layout(block: &BlockLayout<'_>) -> Result<(), LayoutError> {
 }
 
 pub fn print_summary(stats: &BuildStats) {
-    let block_label = if stats.blocks_processed == 1 {
+    let block_label = if stats.block_stats.len() == 1 {
         "block"
     } else {
         "blocks"
     };
     println!(
         "✓ Built {} {} ({:.1}% space reserved)",
-        stats.blocks_processed,
+        stats.block_stats.len(),
         block_label,
         stats.space_reserved_pct()
     );
@@ -122,7 +122,7 @@ pub fn print_detailed(stats: &BuildStats) {
     if let Some(values) = summary_table.column_mut(1) {
         values.set_cell_alignment(CellAlignment::Right);
     }
-    summary_table.add_row(["Blocks Processed", &stats.blocks_processed.to_string()]);
+    summary_table.add_row(["Blocks Processed", &stats.block_stats.len().to_string()]);
     for (label, bytes) in [
         ("Total Allocated", stats.total_allocated),
         ("Total Reserved", stats.total_reserved),
@@ -165,7 +165,7 @@ pub fn print_detailed(stats: &BuildStats) {
                 "{}/{} ({:.1}%)\n{} field capacity\n{} free",
                 layout.reserved_size,
                 layout.allocated_size,
-                block.space_reserved_pct(),
+                layout.space_reserved_pct(),
                 layout.field_capacity(),
                 layout.free_space()
             )),

@@ -1,6 +1,4 @@
-pub mod checksum;
 pub mod error;
-pub mod report;
 
 use crate::layout::abi::{
     AddressUnitError, address_unit_octets, check_unit_multiple, checked_octet_range,
@@ -16,22 +14,6 @@ use std::str::FromStr;
 pub enum OutputFormat {
     Hex,
     Mot,
-}
-
-impl OutputFormat {
-    pub const fn display_name(self) -> &'static str {
-        match self {
-            Self::Hex => "Intel HEX",
-            Self::Mot => "Motorola S-Record",
-        }
-    }
-
-    pub fn extension_conflicts(self, extension: &str) -> bool {
-        match self {
-            Self::Hex => matches!(extension, "mot" | "srec" | "s19" | "s28" | "s37"),
-            Self::Mot => matches!(extension, "hex" | "ihex" | "ihx"),
-        }
-    }
 }
 
 impl FromStr for OutputFormat {
@@ -53,7 +35,7 @@ pub struct DataRange {
     /// Width of one target addressable unit.
     pub address_unit_bits: usize,
     /// Emitted octets including padding. The full allocation is in
-    /// [`crate::build::LayoutStats`].
+    /// [`crate::LayoutStats`].
     pub bytestream: Vec<u8>,
 }
 

@@ -1,4 +1,4 @@
-use mint_core::build::ConversionMode;
+use mint_core::{ConversionMode, Layout};
 
 #[path = "common/mod.rs"]
 mod common;
@@ -17,128 +17,52 @@ length = 0x20
 {data}
 "#
     );
-    let path = common::write_layout_file(file_stem, &layout);
-    mint_core::layout::load_layout(&path)
+    Layout::parse(file_stem, &layout)
         .expect_err("layout should be rejected")
         .to_string()
 }
 
 #[test]
-fn toml_rejects_unknown_mint_keys() {
-    let cases = [
+fn toml_requires_a_supported_abi_and_rejects_unknown_settings() {
+    for (settings, expected, detail) in [
+        ("", "missing field", "abi"),
+        (r#"abi = "unknown""#, "unknown ABI", "generic-le"),
         (
-            "unknown-mint-key",
             "abi = \"generic-le\"\nunknown = true",
+            "unknown field",
             "unknown",
         ),
-        ("legacy-endianness", "endianness = \"little\"", "endianness"),
+        (r#"endianness = "little""#, "unknown field", "endianness"),
         (
-            "virtual-offset",
             "abi = \"generic-le\"\nvirtual_offset = 0",
+            "unknown field",
             "virtual_offset",
         ),
-    ];
-
-    for (name, config, key) in cases {
-        let path = common::write_layout_file(
-            name,
-            &format!(
-                r#"
+        (
+            "abi = \"generic-le\"\n[block]\nunexpected = true",
+            "unknown field",
+            "unexpected",
+        ),
+    ] {
+        let layout = format!(
+            r#"
 [mint]
-{config}
-
+{settings}
 [block.header]
 start_address = 0x1000
 length = 0x20
-
 [block.data]
 value = {{ value = 1, type = "u16" }}
 "#
-            ),
         );
-
-        let message = mint_core::layout::load_layout(&path)
+        let message = Layout::parse("settings.toml", &layout)
             .expect_err("layout should be rejected")
             .to_string();
         assert!(
-            message.contains("unknown field") && message.contains(key),
-            "expected unknown-field error for '{key}', got: {message}"
+            message.contains(expected) && message.contains(detail),
+            "{settings:?}: {message}"
         );
     }
-}
-
-#[test]
-fn toml_requires_a_supported_abi() {
-    let missing = common::write_layout_file(
-        "missing-abi",
-        r#"
-[mint]
-
-[block.header]
-start_address = 0x1000
-length = 0x20
-
-[block.data]
-value = { value = 1, type = "u16" }
-"#,
-    );
-    let error = mint_core::layout::load_layout(&missing)
-        .expect_err("layout should be rejected")
-        .to_string();
-    assert!(
-        error.contains("missing field") && error.contains("abi"),
-        "{error}"
-    );
-
-    let unknown = common::write_layout_file(
-        "unknown-abi",
-        r#"
-[mint]
-abi = "unknown"
-
-[block.header]
-start_address = 0x1000
-length = 0x20
-
-[block.data]
-value = { value = 1, type = "u16" }
-"#,
-    );
-    let error = mint_core::layout::load_layout(&unknown)
-        .expect_err("layout should be rejected")
-        .to_string();
-    assert!(
-        error.contains("unknown ABI") && error.contains("generic-le"),
-        "{error}"
-    );
-}
-
-#[test]
-fn toml_rejects_unknown_block_key() {
-    let path = common::write_layout_file(
-        "unknown-block-key",
-        r#"
-[mint]
-abi = "generic-le"
-
-[block]
-unexpected = true
-
-[block.header]
-start_address = 0x1000
-length = 0x20
-
-[block.data]
-value = { value = 1, type = "u16" }
-"#,
-    );
-
-    let err = mint_core::layout::load_layout(&path).expect_err("layout should be rejected");
-    let message = err.to_string();
-    assert!(
-        message.contains("unknown field") && message.contains("unexpected"),
-        "expected unknown-field error, got: {message}"
-    );
 }
 
 #[test]
@@ -228,9 +152,7 @@ length = 0x20
 outer.type = { value = 1, type = "u8" }
 outer.value = { value = 2, type = "u8" }
 "#;
-    let path = common::write_layout_file("nested-source-names", layout);
-    let bytes =
-        common::build_block(&path, "block", ConversionMode::Checked, None).expect("block builds");
+    let bytes = common::build_block(layout, ConversionMode::Checked, None).expect("block builds");
     assert_eq!(bytes, [1, 2]);
 }
 

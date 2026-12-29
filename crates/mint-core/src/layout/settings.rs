@@ -11,7 +11,7 @@ pub struct MintConfig {
     pub abi: Abi,
     pub header: HeaderConfig,
     pub checksum: HashMap<String, ChecksumConfig>,
-    /// Explicit values. See [`Config::const_value`](super::block::Config::const_value).
+    /// Explicit values. See [`Layout::const_value`](super::block::Layout::const_value).
     pub consts: HashMap<String, ValueSource>,
     pub(super) types: super::record::Types,
 }
@@ -39,8 +39,8 @@ struct RawMint {
     pub header: HeaderConfig,
     #[serde(default)]
     pub checksum: HashMap<String, ChecksumConfig>,
-    /// Explicit `[mint.const]` values. Use [`Config::const_value`](super::block::Config::const_value)
-    /// to resolve both explicit and live block header constants.
+    /// Explicit `[mint.const]` values. Use [`Layout::const_value`](super::block::Layout::const_value)
+    /// to resolve both explicit and promoted block header constants.
     #[serde(rename = "const", default)]
     pub consts: HashMap<String, ValueSource>,
 }

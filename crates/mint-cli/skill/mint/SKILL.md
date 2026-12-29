@@ -9,7 +9,7 @@ mint turns a declarative TOML layout (one block per C struct stored at a known f
 
 ## Reference
 
-This guide does not repeat the reference. Print a topic before writing or changing anything it covers:
+Read the relevant page from the installed binary before editing a layout.
 
 - `mint skill layout`: layout syntax, ABI profiles, field types and sources, refs, checksums, validation, generated headers and fingerprints.
 - `mint skill sources`: Excel and JSON data sources and variant fallback.
@@ -18,7 +18,7 @@ This guide does not repeat the reference. Print a topic before writing or changi
 
 ## Workflow
 
-1. **Gather the target facts.** Infer what you can from the codebase (struct definitions, linker scripts, memory maps, existing hex generators, CRC routines) and confirm with the user before writing a layout:
+1. **Gather the target facts.** Start with the firmware structs, linker script, memory map and existing CRC routines. Confirm any missing details before writing the layout.
    - the target compiler and ABI, matched to a profile from `mint abi list`;
    - each block's start address and allocated length;
    - the padding byte, usually the erased-flash value `0xFF`;
@@ -28,12 +28,12 @@ This guide does not repeat the reference. Print a topic before writing or changi
 2. **Write the layout** from the struct definitions, one block per struct, with fields in declaration order. Use `value` or `const` for fixed data. For inputs, check the field paths against the source keys and specify `name` where they differ. Use `default` only when a missing input is acceptable.
 3. **Generate the header** with `mint header layout.toml -o layout.h` and compile it with the target compiler and flags. If a static assertion fails, use `mint layout show layout.toml` to trace field offsets and padding. Prefer replacing the hand-written struct with the generated one so the layout stays the single source.
 4. **Build** with `mint build layout.toml --xlsx data.xlsx --variants Default --stats`, adding `--export-json values.json` to inspect the applied values. Check the reported address ranges, space used and checksums against expectations.
-5. **Wire it into the firmware build**: regenerate the header and output when the layout or data changes, and pass the block fingerprint into firmware if it should check stored data at runtime (`mint skill cli` has a CMake example).
+5. **Wire it into the firmware build.** Regenerate the header and output when the layout or data changes, and pass the block fingerprint into firmware if it should check stored data at runtime (`mint skill cli` has a CMake example).
 
 ## Decisions that go wrong
 
-- **Packed structs are unsupported.** mint always applies the ABI's natural alignment and padding. If the firmware uses `__attribute__((packed))`, `#pragma pack` or similar, no layout can match it; raise this with the user before going further.
-- **Declaration order is layout order.** Fields are placed in the order written, and a nested struct sits where its first field appears. Reordering fields changes offsets, checksums and the fingerprint.
+- **Check packing attributes.** Mint applies the ABI's natural alignment. If firmware uses `__attribute__((packed))`, `#pragma pack` or similar, check the actual field offsets and struct size before assuming the layout fits.
+- **Check field order even when fingerprints match.** Two fields with the same storage type can trade places without changing the fingerprint. Compare `mint layout show` with the firmware and check the applied values against the original inputs.
 - **Check rounding before flashing.** The default allows floating-point and fixed-point rounding. Use `--strict` for exact conversions or `--lenient` only when saturation and truncation are intentional (see `mint skill layout`).
 - **C28x uses 16-bit addressable units.** `start_address` and literal ref addresses are word addresses while `length` is in octets; check `mint abi show ti-c28x-eabi` and `mint skill layout` before authoring C28x layouts.
 - **Strings are not NUL-terminated by mint.** Unused string and array elements take the block's padding byte, `0xFF` by default; size the field so the firmware's terminator or length convention holds.

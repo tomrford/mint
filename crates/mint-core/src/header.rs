@@ -6,45 +6,11 @@ use crate::layout::record::{Kind, Record, Shape};
 use crate::layout::resolved::{
     BoundLeafKind, LayoutNode, LeafDimensions, PlannedBranch, PlannedLeaf,
 };
-use crate::layout::selection::{
-    BlockSelector, FileSelection, NamedLayout, PreparedSelection, SelectedBlock, SelectionError,
-};
+use crate::layout::selection::{Operation, PreparedSelection, SelectedBlock};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
-
-/// Generate a complete C11 header for the selected layout blocks.
-pub fn generate(blocks: &[BlockSelector]) -> Result<String, MintError> {
-    generate_selected(FileSelection::load(blocks)?.prepare())
-}
-
-/// Generate a C11 header from parsed layouts. Selectors refer to layout names
-/// without resolving paths or reading files.
-pub fn generate_from_layouts(
-    layouts: &[NamedLayout],
-    blocks: &[BlockSelector],
-) -> Result<String, MintError> {
-    generate_selected(PreparedSelection::named(layouts, blocks))
-}
-
-fn generate_selected(
-    selection: Result<PreparedSelection<'_>, SelectionError>,
-) -> Result<String, MintError> {
-    let prepared = selection.map_err(|error| match error {
-        SelectionError::Layout(error) => error.into(),
-        SelectionError::InBlock {
-            block,
-            layout_file,
-            source,
-        } => MintError::InHeaderBlock {
-            block_name: block,
-            layout_file,
-            source: Box::new((*source).into()),
-        },
-    })?;
-    generate_prepared(&prepared)
-}
 
 pub(crate) fn generate_prepared(prepared: &PreparedSelection<'_>) -> Result<String, MintError> {
     let mut emitter = HeaderEmitter::new();
@@ -89,11 +55,7 @@ pub(crate) fn generate_prepared(prepared: &PreparedSelection<'_>) -> Result<Stri
         }
         emitter
             .emit_block(&selected)
-            .map_err(|source| MintError::InHeaderBlock {
-                block_name: selected.name.to_owned(),
-                layout_file: selected.path.display().to_string(),
-                source: Box::new(source.into()),
-            })?;
+            .map_err(|source| Operation::Header.error(selected.path, selected.name, source))?;
     }
 
     emitter
@@ -131,8 +93,7 @@ enum MacroOrigin {
 
 struct NameRegistry {
     block_prefixes: HashMap<String, String>,
-    // Blocks can be moved between parsed layouts. Only the same shared
-    // declaration may reuse a typedef, even when the layout path matches.
+    // Reuse a typedef only for instances of the same declaration.
     typedefs: HashMap<String, Option<Arc<Record>>>,
     macros: HashMap<String, MacroOrigin>,
     members: HashSet<String>,

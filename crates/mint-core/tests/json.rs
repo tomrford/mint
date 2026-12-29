@@ -1,7 +1,7 @@
 #[path = "common/mod.rs"]
 mod common;
 
-use mint_core::build::ConversionMode;
+use mint_core::ConversionMode;
 use mint_core::data::JsonDataSource;
 
 fn variants(names: &[&str]) -> Vec<String> {
@@ -9,10 +9,8 @@ fn variants(names: &[&str]) -> Vec<String> {
 }
 
 fn layout(data: &str) -> String {
-    common::write_layout_file(
-        "json",
-        &format!(
-            r#"
+    format!(
+        r#"
 [mint]
 abi = "generic-le"
 
@@ -24,42 +22,18 @@ padding = 0xFF
 [block.data]
 {data}
 "#
-        ),
     )
 }
 
 #[test]
 fn json_file_values_follow_variant_priority_and_skip_nulls() {
-    let data = common::unique_out_path("json-variants", "json");
-    std::fs::write(
-        &data,
-        r#"{
-            "Default": {
-                "TemperatureMax": 50,
-                "Value 2": 2,
-                "boolean": true,
-                "Label": "dflt",
-                "Samples": [1, 2, 3]
-            },
-            "Debug": {
-                "TemperatureMax": 60,
-                "Value 2": null,
-                "debugMode": true,
-                "Samples": [4, 5, 6]
-            },
-            "VarA": {
-                "TemperatureMax": 55,
-                "Value 2": null,
-                "boolean": false,
-                "Label": "varA"
-            }
-        }"#,
+    let source = JsonDataSource::from_path(
+        "tests/data/variants.json",
+        &variants(&["VarA", "Debug", "Default", "VarA"]),
     )
-    .expect("write JSON data");
-    let source = JsonDataSource::from_path(&data, &variants(&["VarA", "Debug", "Default", "VarA"]))
-        .expect("JSON file loads");
+    .expect("JSON file loads");
 
-    let path = layout(
+    let toml = layout(
         r#"
 temperature = { name = "TemperatureMax", type = "u8" }
 value2 = { name = "Value 2", type = "u8" }
@@ -69,8 +43,8 @@ label = { name = "Label", type = "u8[6]" }
 samples = { name = "Samples", type = "u8[3]" }
 "#,
     );
-    let bytes = common::build_block(&path, "block", ConversionMode::Strict, Some(&source))
-        .expect("block builds");
+    let bytes =
+        common::build_block(&toml, ConversionMode::Strict, Some(&source)).expect("block builds");
 
     assert_eq!(
         bytes,
@@ -87,7 +61,7 @@ samples = { name = "Samples", type = "u8[3]" }
 
 #[test]
 fn fixed_values_aliases_and_dotted_inputs_take_precedence_over_defaults() {
-    let path = layout(
+    let toml = layout(
         r#"
 device.version = "u8"
 level = { type = "u8" }
@@ -102,7 +76,7 @@ matrix = { type = "u8[2][2]", default = [[6,7]] }
     let data = r#"{"Edit":{"device.version":1,"version":8,"level":2,"gain":4,"Gain":null,"label":"","samples":[]},"Base":{"Gain":0}}"#;
     let build = |names: &[&str]| {
         let source = JsonDataSource::from_str(data, &variants(names)).unwrap();
-        common::build_block(&path, "block", ConversionMode::Strict, Some(&source)).unwrap()
+        common::build_block(&toml, ConversionMode::Strict, Some(&source)).unwrap()
     };
     assert_eq!(
         build(&["Edit", "Base"]),
@@ -116,14 +90,14 @@ matrix = { type = "u8[2][2]", default = [[6,7]] }
 
 #[test]
 fn defaults_build_without_data_but_do_not_hide_bad_edits() {
-    let path = layout(
+    let toml = layout(
         r#"
 gain = { type = "u8", default = 8 }
 samples = { type = "u8[2]", exact_size = true, default = [4,5] }
 "#,
     );
     let (bytes, report) =
-        common::build_block_with_values(&path, "block", ConversionMode::Checked).unwrap();
+        common::build_block_with_values(&toml, ConversionMode::Checked, None).unwrap();
     assert_eq!(bytes, [8, 4, 5]);
     assert_eq!(report, serde_json::json!({"gain":8,"samples":[4,5]}));
     for edit in [
@@ -135,7 +109,7 @@ samples = { type = "u8[2]", exact_size = true, default = [4,5] }
             JsonDataSource::from_str(&format!(r#"{{"Edit":{edit}}}"#), &variants(&["Edit"]))
                 .unwrap();
         assert!(
-            common::build_block(&path, "block", ConversionMode::Strict, Some(&source)).is_err(),
+            common::build_block(&toml, ConversionMode::Strict, Some(&source)).is_err(),
             "{edit}"
         );
     }
@@ -156,8 +130,8 @@ fn json_rejects_unknown_variants_and_missing_keys() {
     );
 
     let source = JsonDataSource::from_str(data, &variants(&["Default"])).expect("JSON loads");
-    let path = layout(r#"missing = { name = "TemperatureMin", type = "u8" }"#);
-    let error = common::build_block(&path, "block", ConversionMode::Checked, Some(&source))
+    let toml = layout(r#"missing = { name = "TemperatureMin", type = "u8" }"#);
+    let error = common::build_block(&toml, ConversionMode::Checked, Some(&source))
         .expect_err("missing key is rejected");
     let message = common::error_chain(&error);
     assert!(

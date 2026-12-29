@@ -5,21 +5,26 @@ use super::record::{Instance, Types};
 use super::settings::MintConfig;
 use super::value::{DataValue, ValueSource};
 use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
 
+/// An immutable definition parsed from TOML. Use [`Layout::inspect`]
+/// to inspect resolved fields, or [`crate::PreparedBuild`] to reuse a
+/// selection across builds with different input values.
 #[derive(Debug)]
-pub struct Config {
-    pub mint: MintConfig,
-    pub blocks: IndexMap<String, Block>,
+pub struct Layout {
+    pub(super) name: PathBuf,
+    pub(crate) mint: MintConfig,
+    pub(super) blocks: IndexMap<String, Block>,
 }
 
 const HEADER_CONSTS: [&str; 2] = ["start_address", "length"];
 
-impl Config {
+impl Layout {
     fn header_const(&self, name: &str) -> Option<u32> {
         let (block, field) = name.rsplit_once('.')?;
         let header = &self.blocks.get(block)?.header;
@@ -30,8 +35,8 @@ impl Config {
         }
     }
 
-    /// Look up an explicit `[mint.const]` or live `<block>.start_address` / `<block>.length` const.
-    pub fn const_value(&self, name: &str) -> Result<Cow<'_, ValueSource>, LayoutError> {
+    /// Look up an explicit `[mint.const]` or promoted `<block>.start_address` / `<block>.length` const.
+    pub(super) fn const_value(&self, name: &str) -> Result<Cow<'_, ValueSource>, LayoutError> {
         if name.is_empty() {
             return Err(LayoutError::DataValueExportFailed(
                 "Const name must not be empty.".into(),
@@ -62,20 +67,20 @@ impl Config {
     }
 }
 
-struct RawConfig<T> {
+struct RawLayout {
     mint: MintConfig,
-    blocks: IndexMap<String, Block<T>>,
+    blocks: IndexMap<String, Block<toml::Spanned<toml::Value>>>,
 }
 
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for RawConfig<T> {
+impl<'de> Deserialize<'de> for RawLayout {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        struct ConfigVisitor<T>(std::marker::PhantomData<T>);
+        struct LayoutVisitor;
 
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for ConfigVisitor<T> {
-            type Value = RawConfig<T>;
+        impl<'de> Visitor<'de> for LayoutVisitor {
+            type Value = RawLayout;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("a layout configuration table")
@@ -104,21 +109,28 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for RawConfig<T> {
 
                 let mint = mint.ok_or_else(|| M::Error::missing_field("mint"))?;
 
-                Ok(RawConfig { mint, blocks })
+                Ok(RawLayout { mint, blocks })
             }
         }
 
-        deserializer.deserialize_map(ConfigVisitor(std::marker::PhantomData))
+        deserializer.deserialize_map(LayoutVisitor)
     }
 }
 
-impl<T> RawConfig<T> {
-    fn resolve(self, parse: impl Fn(T, &Types) -> Result<Entry, String>) -> Result<Config, String> {
-        let mint = self.mint;
-        let mut blocks = IndexMap::with_capacity(self.blocks.len());
-        for (name, block) in self.blocks {
-            let data = parse(block.data, &mint.types)
-                .map_err(|err| format!("in block '{name}': {err}"))?;
+impl Layout {
+    pub(super) fn parse_toml(name: &Path, text: &str) -> Result<Self, String> {
+        let raw: RawLayout = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mint = raw.mint;
+        let mut blocks = IndexMap::with_capacity(raw.blocks.len());
+        for (name, block) in raw.blocks {
+            let start = block.data.span().start;
+            let data = Entry::parse(block.data.into_inner(), &mint.types).map_err(|err| {
+                let before = &text[..start];
+                let line = before.matches('\n').count() + 1;
+                let last = before.rsplit_once('\n').map_or(before, |(_, tail)| tail);
+                let column = last.chars().count() + 1;
+                format!("in block '{name}': at line {line}, column {column}: {err}")
+            })?;
             blocks.insert(
                 name,
                 Block {
@@ -127,7 +139,11 @@ impl<T> RawConfig<T> {
                 },
             );
         }
-        let config = Config { mint, blocks };
+        let config = Layout {
+            name: name.to_owned(),
+            mint,
+            blocks,
+        };
         if let Some(key) = config
             .mint
             .consts
@@ -143,57 +159,22 @@ impl<T> RawConfig<T> {
     }
 }
 
-impl Config {
-    pub(super) fn parse(text: &str) -> Result<Self, String> {
-        toml::from_str::<RawConfig<toml::Spanned<toml::Value>>>(text)
-            .map_err(|e| e.to_string())?
-            .resolve(|data, types| {
-                let start = data.span().start;
-                Entry::parse(data.into_inner(), types).map_err(|err| {
-                    let before = &text[..start];
-                    let line = before.matches('\n').count() + 1;
-                    let last = before.rsplit_once('\n').map_or(before, |(_, tail)| tail);
-                    let column = last.chars().count() + 1;
-                    format!("at line {line}, column {column}: {err}")
-                })
-            })
-    }
-}
-
-impl<'de> Deserialize<'de> for Config {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        RawConfig::deserialize(deserializer)?
-            .resolve(Entry::parse)
-            .map_err(D::Error::custom)
-    }
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Block<T = Entry> {
+pub(crate) struct Block<T = Entry> {
     pub header: Header,
     pub data: T,
 }
 
 #[derive(Debug)]
-pub enum Entry {
+pub(crate) enum Entry {
     Leaf(LeafEntry),
     Branch(IndexMap<String, Entry>),
     Record(Instance),
 }
 
-impl<'de> Deserialize<'de> for Entry {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Self::parse(toml::Value::deserialize(deserializer)?, &IndexMap::new())
-            .map_err(D::Error::custom)
-    }
-}
-
 impl Entry {
-    fn parse(value: toml::Value, types: &Types) -> Result<Self, String> {
+    pub(super) fn parse(value: toml::Value, types: &Types) -> Result<Self, String> {
         let mut path = String::new();
         Self::parse_at(value, types, &mut path).map_err(|e| {
             if path.is_empty() {

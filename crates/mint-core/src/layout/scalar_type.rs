@@ -89,7 +89,16 @@ impl FixedPointType {
         self.width.bytes()
     }
 
-    pub fn storage_label(&self) -> String {
+    pub fn is_signed(&self) -> bool {
+        self.signed
+    }
+
+    /// A step of one in the encoded integer represents `2^(-fractional_bits)`.
+    pub fn fractional_bits(&self) -> u8 {
+        self.fractional_bits
+    }
+
+    pub(crate) fn storage_label(&self) -> String {
         format!(
             "{} {}-bit storage",
             if self.signed { "signed" } else { "unsigned" },

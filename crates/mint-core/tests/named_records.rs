@@ -1,8 +1,7 @@
 mod common;
 
-use mint_core::build::{BlockSelector, BuildOptions, NamedLayout, PreparedBuild};
 use mint_core::data::JsonDataSource;
-use mint_core::{fingerprint, layout};
+use mint_core::{BlockSelector, BuildOptions, Layout, Selection};
 
 const LAYOUT: &str = r#"
 [mint]
@@ -31,8 +30,9 @@ ptr = { type = "u32", ref = "rear.offset" }
 
 #[test]
 fn repeated_records_share_a_c_type_but_keep_independent_inputs_and_offsets() {
-    let config = layout::parse_toml_layout(LAYOUT).unwrap();
-    let inline = layout::parse_toml_layout(
+    let config = Layout::parse("cal.toml", LAYOUT).unwrap();
+    let inline = Layout::parse(
+        "cal.toml",
         r#"
 [mint]
 abi = "generic-le"
@@ -51,15 +51,18 @@ ptr = { type = "u32", ref = "rear.offset" }
     )
     .unwrap();
     assert_eq!(
-        fingerprint::calculate(&config).unwrap()[0].value,
-        fingerprint::calculate(&inline).unwrap()[0].value
+        config.fingerprints(None).unwrap()[0].value,
+        inline.fingerprints(None).unwrap()[0].value
     );
 
-    let layouts = [NamedLayout {
-        name: "cal.toml".into(),
-        config,
-    }];
-    let plan = PreparedBuild::new(&layouts, &[BlockSelector::all("cal.toml")]).unwrap();
+    let plan = config.prepare(None).unwrap();
+    let block = plan.inspect().next().unwrap();
+    assert!(
+        block
+            .fields
+            .iter()
+            .any(|f| f.path == "rear.offset" && f.offset == 16)
+    );
     let header = plan.header().unwrap();
     assert_eq!(header.matches("} calibration_t;").count(), 1);
     assert!(header.contains("calibration_t front;"));
@@ -90,41 +93,32 @@ ptr = { type = "u32", ref = "rear.offset" }
 }
 
 #[test]
-fn layouts_deserialize_from_toml_values_without_source_spans() {
-    let value = toml::from_str::<toml::Value>(LAYOUT).unwrap();
-    let config: layout::block::Config = value.try_into().unwrap();
-    let fields = mint_core::inspect::layout(&config, None).unwrap();
-    assert!(
-        fields[0]
-            .fields
-            .iter()
-            .any(|f| f.path == "rear.offset" && f.offset == 16)
-    );
-}
-
-#[test]
-fn combining_blocks_cannot_alias_distinct_definitions_of_the_same_c_type() {
-    let mut config = layout::parse_toml_layout(LAYOUT).unwrap();
-    let other =
-        layout::parse_toml_layout(&LAYOUT.replace("f32", "u32").replace("0x8000", "0x9000"))
-            .unwrap();
-    config
-        .blocks
-        .insert("other".into(), other.blocks.into_values().next().unwrap());
-    let layouts = [NamedLayout {
-        name: "combined".into(),
-        config,
-    }];
-    let header =
-        mint_core::header::generate_from_layouts(&layouts, &[BlockSelector::all("combined")]);
+fn combined_header_rejects_distinct_definitions_of_the_same_c_type() {
+    let other = LAYOUT
+        .replace("[config.", "[other.")
+        .replace("f32", "u32")
+        .replace("0x8000", "0x9000");
+    let layouts = [
+        Layout::parse("cal.toml", LAYOUT).unwrap(),
+        Layout::parse("other.toml", &other).unwrap(),
+    ];
+    let blocks = [
+        BlockSelector::all("other.toml"),
+        BlockSelector::all("cal.toml"),
+    ];
+    let selection = Selection::from_layouts(&layouts, &blocks).unwrap();
+    let header = selection.header();
     let error = common::error_chain(&header.unwrap_err());
-    assert!(error.contains("calibration_t"), "{error}");
+    assert!(
+        error.contains("duplicate C type name 'calibration_t'"),
+        "{error}"
+    );
 }
 
 #[test]
 fn record_names_cannot_redefine_standard_header_types() {
     for name in ["int_fast16_t", "uint_least32_t", "uintmax_t", "max_align_t"] {
-        let err = layout::parse_toml_layout(&LAYOUT.replace("calibration_t", name)).unwrap_err();
+        let err = Layout::parse("cal.toml", &LAYOUT.replace("calibration_t", name)).unwrap_err();
         assert!(err.to_string().contains(name), "{err}");
     }
 }
@@ -137,7 +131,7 @@ fn bindings_must_cover_the_declared_members_without_changing_their_types() {
         (r#"gain = { type = "i32", value = 1 },"#, "type"),
     ] {
         let input = LAYOUT.replace(r#"gain = "Front gain","#, bad);
-        let error = layout::parse_toml_layout(&input).unwrap_err().to_string();
+        let error = Layout::parse("cal.toml", &input).unwrap_err().to_string();
         assert!(
             error.contains("front") && error.contains(expected),
             "{error}"
@@ -167,12 +161,8 @@ speed = { kp = "Speed P", ki = "Speed I" }
 current = { kp = "Current P", ki = {value = -2} }
 enabled = { value = 1 }
 "#;
-    let config = layout::parse_toml_layout(toml).unwrap();
-    let layouts = [NamedLayout {
-        name: "axis".into(),
-        config,
-    }];
-    let plan = PreparedBuild::new(&layouts, &[BlockSelector::all("axis")]).unwrap();
+    let config = Layout::parse("axis", toml).unwrap();
+    let plan = config.prepare(None).unwrap();
     let header = plan.header().unwrap();
     assert!(header.find("} pi_t;").unwrap() < header.find("} axis_t;").unwrap());
     assert!(header.contains("offsetof(axis_t, speed) * CHAR_BIT == 12u * 8u"));
@@ -192,7 +182,7 @@ enabled = { value = 1 }
         ]
     );
     let cycle = toml.replace("kp = \"f32\"", "kp = \"axis_t\"");
-    let err = layout::parse_toml_layout(&cycle).unwrap_err().to_string();
+    let err = Layout::parse("cal.toml", &cycle).unwrap_err().to_string();
     assert!(err.contains("axis_t -> pi_t -> axis_t"), "{err}");
 }
 
@@ -228,13 +218,9 @@ fn record_rows_and_columns_produce_the_same_interleaved_array() {
             r#"{"Default":{"controllers[0].kp":11,"controllers[0].ki":2,"controllers[1].kp":33}}"#,
         ),
     ] {
-        let config = layout::parse_toml_layout(&CONTROLLERS.replace("BINDINGS", bindings)).unwrap();
-        fingerprints.push(fingerprint::calculate(&config).unwrap()[0].value);
-        let layouts = [NamedLayout {
-            name: "cal.toml".into(),
-            config,
-        }];
-        let plan = PreparedBuild::new(&layouts, &[BlockSelector::all("cal.toml")]).unwrap();
+        let config = Layout::parse("cal.toml", &CONTROLLERS.replace("BINDINGS", bindings)).unwrap();
+        fingerprints.push(config.fingerprints(None).unwrap()[0].value);
+        let plan = config.prepare(None).unwrap();
         let header = plan.header().unwrap();
         assert!(header.contains("controller_t controllers[CONFIG_CONTROLLERS_LEN];"));
         let source = JsonDataSource::from_str(json, &["Default".into()]).unwrap();
@@ -278,13 +264,16 @@ length=64
 axes="axis_t[2]"
 ptr={ type="u32", ref="axes[1].loop_cfg[0].ki" }
 "#;
-    let config = layout::parse_toml_layout(toml).unwrap();
-    let layouts = [NamedLayout {
-        name: "demo".into(),
-        config,
-    }];
-    let plan = PreparedBuild::new(&layouts, &[BlockSelector::all("demo")]).unwrap();
-    let data=JsonDataSource::from_str(r#"{"Default":{"axes[0].loop_cfg[0].kp":10,"axes[0].loop_cfg[0].ki":11,"axes[1].loop_cfg[0].kp":20,"axes[1].loop_cfg[0].ki":21}}"#,&["Default".into()]).unwrap();
+    let config = Layout::parse("demo", toml).unwrap();
+    let plan = config.prepare(None).unwrap();
+    let data = JsonDataSource::from_value(
+        serde_json::json!({"Default": {
+            "axes[0].loop_cfg[0].kp": 10, "axes[0].loop_cfg[0].ki": 11,
+            "axes[1].loop_cfg[0].kp": 20, "axes[1].loop_cfg[0].ki": 21,
+        }}),
+        &["Default".into()],
+    )
+    .unwrap();
     let result = plan
         .build(
             Some(&data),
@@ -294,27 +283,38 @@ ptr={ type="u32", ref="axes[1].loop_cfg[0].ki" }
             },
         )
         .unwrap();
-    assert_eq!(&result.ranges[0].bytestream[16..], &[6, 128, 0, 0]);
     assert_eq!(
-        result.used_values.unwrap()["demo"]["config"]["axes"][1]["loop_cfg"][0]["ki"],
-        21
+        result.ranges[0].bytestream,
+        [
+            10, 0, 0, 0, 11, 0, 255, 255, 20, 0, 0, 0, 21, 0, 255, 255, 6, 128, 0, 0
+        ]
     );
-    assert!(
-        plan.inspect()
-            .next()
-            .unwrap()
-            .1
-            .fields
-            .iter()
-            .any(|field| field.path == "axes[1].loop_cfg[0].ki" && field.offset == 12)
+    assert_eq!(
+        result.used_values.unwrap()["demo"]["config"]["axes"],
+        serde_json::json!([
+            {"loop_cfg": [{"kp":10, "ki":11}]},
+            {"loop_cfg": [{"kp":20, "ki":21}]},
+        ])
     );
+    let block = plan.inspect().next().unwrap();
+    let field = block
+        .fields
+        .iter()
+        .find(|f| f.path == "axes[1].loop_cfg[0].ki")
+        .unwrap();
+    assert_eq!(field.offset, 12);
+    assert!(matches!(
+        &field.kind,
+        mint_core::inspect::FieldKind::Leaf { source: mint_core::inspect::Source::Input { name, .. }, .. }
+        if name == &field.path
+    ));
     for bad in [
         "axes[2].loop_cfg[0].ki",
         "axes.loop_cfg[0].ki",
         "axes[1].loop_cfg[1].ki",
     ] {
-        let cfg = layout::parse_toml_layout(&toml.replace("axes[1].loop_cfg[0].ki", bad)).unwrap();
-        assert!(fingerprint::calculate(&cfg).is_err());
+        let cfg = Layout::parse("cal.toml", &toml.replace("axes[1].loop_cfg[0].ki", bad)).unwrap();
+        assert!(cfg.fingerprints(None).is_err());
     }
 }
 
@@ -330,18 +330,16 @@ fn a_single_record_array_still_requires_one_row_or_a_full_column() {
         r#"bind = [{kp="P",ki="I"}], bind_columns = {kp="P",ki="I"}"#,
     ] {
         assert!(
-            layout::parse_toml_layout(&layout.replace("BINDINGS", bad)).is_err(),
+            Layout::parse("cal.toml", &layout.replace("BINDINGS", bad)).is_err(),
             "{bad}"
         );
     }
-    let config =
-        layout::parse_toml_layout(&layout.replace("BINDINGS", r#"bind_columns = {kp="P",ki="I"}"#))
-            .unwrap();
-    let layouts = [NamedLayout {
-        name: "cal.toml".into(),
-        config,
-    }];
-    let plan = PreparedBuild::new(&layouts, &[BlockSelector::all("cal.toml")]).unwrap();
+    let config = Layout::parse(
+        "cal.toml",
+        &layout.replace("BINDINGS", r#"bind_columns = {kp="P",ki="I"}"#),
+    )
+    .unwrap();
+    let plan = config.prepare(None).unwrap();
     let build = |p: &str| {
         let source = JsonDataSource::from_str(
             &format!(r#"{{"Default":{{"P":{p}}}}}"#),
@@ -350,7 +348,7 @@ fn a_single_record_array_still_requires_one_row_or_a_full_column() {
         .unwrap();
         plan.build(Some(&source), BuildOptions::default())
     };
-    let fields = plan.inspect().next().unwrap().1.fields;
+    let fields = plan.inspect().next().unwrap().fields;
     assert!(fields.iter().any(|field| field.path == "controllers[0].kp" &&
         matches!(&field.kind, mint_core::inspect::FieldKind::Leaf{source:mint_core::inspect::Source::Column {name, index:0,len:1,..},..} if *name=="P")));
     for p in ["[]", "[1,2]", "1"] {
@@ -382,7 +380,7 @@ speed = { kp = "Left P", ki = "Left I" }
 [[config.data.axes.bind]]
 speed = { kp = "Right P" }
 "#;
-    let err = layout::parse_toml_layout(toml).unwrap_err().to_string();
+    let err = Layout::parse("cal.toml", toml).unwrap_err().to_string();
     assert!(err.contains("axes[1].speed.ki"), "{err}");
 }
 
@@ -392,7 +390,7 @@ fn oversized_record_members_are_rejected_before_building() {
         "limits = \"u16[2]\"",
         &format!("limits = \"u8[{}]\"", usize::MAX),
     );
-    let error = layout::parse_toml_layout(&bad).unwrap_err().to_string();
+    let error = Layout::parse("cal.toml", &bad).unwrap_err().to_string();
     assert!(
         error.contains("calibration_t") && error.contains("size limit"),
         "{error}"

@@ -1,11 +1,7 @@
-use mint_core::build::{
-    self, BlockSelector, BuildArtifact, BuildFromLayoutsRequest, ConversionMode, NamedLayout,
-};
 #[cfg(feature = "excel")]
 use mint_core::data::{DataSource, ExcelDataSource, ExcelDataSourceOptions};
-use mint_core::layout;
-use mint_core::output::{DataRange, OutputFormat};
-use std::path::PathBuf;
+use mint_core::{BuildArtifact, BuildOptions, ConversionMode, Layout};
+use mint_core::{DataRange, OutputFormat};
 
 #[path = "common/mod.rs"]
 mod common;
@@ -44,8 +40,10 @@ fn allocated_ranges_reject_overlap_but_allow_adjacency() {
         ("ti-c28x-eabi", 4, 0x1002, false),
         ("ti-c28x-eabi", 4, 0x1001, true),
     ] {
-        let config = layout::parse_toml_layout(&format!(
-            r#"
+        let config = Layout::parse(
+            "ranges.toml",
+            &format!(
+                r#"
 [mint]
 abi = "{abi}"
 [first.header]
@@ -59,18 +57,12 @@ length = 2
 [second.data]
 value = {{ value = 2, type = "u16" }}
 "#
-        ))
+            ),
+        )
         .expect("layout parses");
-        let result = build::build_from_layouts(BuildFromLayoutsRequest {
-            layouts: vec![NamedLayout {
-                name: PathBuf::from("ranges.toml"),
-                config,
-            }],
-            blocks: vec![BlockSelector::all("ranges.toml")],
-            data_source: None,
-            conversion: ConversionMode::Checked,
-            capture_values: false,
-        });
+        let result = config
+            .prepare(None)
+            .and_then(|plan| plan.build(None, BuildOptions::default()));
         if overlaps {
             let error = result.expect_err("allocated ranges overlap");
             assert!(common::error_chain(&error).contains("overlaps"), "{error}");
@@ -124,18 +116,18 @@ after_checksum = {{ value = 4, type = "u8" }}
 checksum_two = {{ checksum = "crc32", type = "u32" }}
 "#
         );
+        let layout = Layout::parse("checksums.toml", &source).expect("layout parses");
+        let plan = layout.prepare(Some("block")).unwrap();
         for capture in [false, true] {
-            let artifact = build::build_from_layouts(BuildFromLayoutsRequest {
-                layouts: vec![NamedLayout {
-                    name: PathBuf::from("checksums.toml"),
-                    config: layout::parse_toml_layout(&source).expect("layout parses"),
-                }],
-                blocks: vec![BlockSelector::named("checksums.toml", "block")],
-                data_source: None,
-                conversion: ConversionMode::Checked,
-                capture_values: capture,
-            })
-            .expect("block builds");
+            let artifact = plan
+                .build(
+                    None,
+                    BuildOptions {
+                        capture_values: capture,
+                        ..Default::default()
+                    },
+                )
+                .expect("block builds");
             assert_eq!(artifact.ranges[0].bytestream, expected);
             assert_eq!(
                 artifact.stats.block_stats[0].checksum_values,
@@ -163,7 +155,8 @@ checksum_two = {{ checksum = "crc32", type = "u32" }}
 
 #[test]
 fn non_reflected_crc32_mpeg2_checksum_builds_expected_bytes() {
-    let config = layout::parse_toml_layout(
+    let config = Layout::parse(
+        "mpeg2.toml",
         r#"
 [mint]
 abi = "generic-be"
@@ -183,17 +176,18 @@ crc = { checksum = "mpeg2", type = "u32" }
     )
     .expect("layout parses");
 
-    let artifact = build::build_from_layouts(BuildFromLayoutsRequest {
-        layouts: vec![NamedLayout {
-            name: PathBuf::from("mpeg2.toml"),
-            config,
-        }],
-        blocks: vec![BlockSelector::named("mpeg2.toml", "block")],
-        data_source: None,
-        conversion: ConversionMode::Strict,
-        capture_values: false,
-    })
-    .expect("block builds");
+    let artifact = config
+        .prepare(Some("block"))
+        .and_then(|plan| {
+            plan.build(
+                None,
+                BuildOptions {
+                    conversion: ConversionMode::Strict,
+                    capture_values: false,
+                },
+            )
+        })
+        .expect("block builds");
 
     assert_eq!(artifact.stats.block_stats[0].checksum_values, [0x49E3_C2FB]);
     assert_eq!(
@@ -207,8 +201,10 @@ crc = { checksum = "mpeg2", type = "u32" }
 #[test]
 fn renders_motorola_srecord_address_widths_and_ihex32() {
     let build_u32 = |start_address: u32, value: u32| {
-        let config = layout::parse_toml_layout(&format!(
-            r#"
+        let config = Layout::parse(
+            "output.toml",
+            &format!(
+                r#"
 [mint]
 abi = "generic-be"
 [block.header]
@@ -217,19 +213,21 @@ length = 4
 [block.data]
 word = {{ value = 0x{value:X}, type = "u32" }}
 "#
-        ))
+            ),
+        )
         .expect("layout parses");
-        build::build_from_layouts(BuildFromLayoutsRequest {
-            layouts: vec![NamedLayout {
-                name: PathBuf::from("output.toml"),
-                config,
-            }],
-            blocks: vec![BlockSelector::named("output.toml", "block")],
-            data_source: None,
-            conversion: ConversionMode::Strict,
-            capture_values: false,
-        })
-        .expect("block builds")
+        config
+            .prepare(Some("block"))
+            .and_then(|plan| {
+                plan.build(
+                    None,
+                    BuildOptions {
+                        conversion: ConversionMode::Strict,
+                        capture_values: false,
+                    },
+                )
+            })
+            .expect("block builds")
     };
 
     for (start_address, value, expected_data) in [
@@ -336,7 +334,8 @@ fn excel_loads_array_sheets_lazily_and_surfaces_sheet_read_errors() {
     )
     .expect("unreferenced broken sheet should not block opening Main");
 
-    let config = layout::parse_toml_layout(
+    let config = Layout::parse(
+        "lazy.toml",
         r#"
 [mint]
 abi = "generic-le"
@@ -351,17 +350,18 @@ second = { name = "GoodArr", type = "u8[2]" }
 "#,
     )
     .expect("layout parses");
-    let artifact = build::build_from_layouts(BuildFromLayoutsRequest {
-        layouts: vec![NamedLayout {
-            name: PathBuf::from("lazy.toml"),
-            config,
-        }],
-        blocks: vec![BlockSelector::all("lazy.toml")],
-        data_source: Some(&source),
-        conversion: ConversionMode::Strict,
-        capture_values: false,
-    })
-    .expect("building only referenced sheets should succeed");
+    let artifact = config
+        .prepare(None)
+        .and_then(|plan| {
+            plan.build(
+                Some(&source),
+                BuildOptions {
+                    conversion: ConversionMode::Strict,
+                    capture_values: false,
+                },
+            )
+        })
+        .expect("building only referenced sheets should succeed");
     assert_eq!(artifact.ranges[0].bytestream, [42, 0, 10, 20, 10, 20]);
     let hex = artifact.render(OutputFormat::Hex, 16).expect("HEX renders");
     assert_eq!(hex, ":061000002A000A140A1484\n:00000001FF");

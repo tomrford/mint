@@ -1,16 +1,21 @@
 #[path = "common/mod.rs"]
 mod common;
 
-use mint_core::build::{BlockSelector, ConversionMode};
+use mint_core::error::MintError;
+use mint_core::{BlockSelector, ConversionMode, Layout, Selection};
 
-fn generate(name: &str, layout: &str, blocks: impl FnOnce(&str) -> Vec<BlockSelector>) -> String {
-    let path = common::write_layout_file(name, layout);
-    mint_core::header::generate(&blocks(&path)).expect("header generates")
+fn combined_header(layouts: &[Layout]) -> Result<String, MintError> {
+    let selectors: Vec<_> = layouts
+        .iter()
+        .map(|l| BlockSelector::all(l.name()))
+        .collect();
+    Selection::from_layouts(layouts, &selectors)?.header()
 }
 
 fn error(name: &str, layout: &str) -> String {
-    let path = common::write_layout_file(name, layout);
-    let error = mint_core::header::generate(&[BlockSelector::all(path)])
+    let error = Layout::parse(name, layout)
+        .map_err(MintError::from)
+        .and_then(|l| l.header(None))
         .expect_err("header generation should fail");
     common::error_chain(&error)
 }
@@ -33,10 +38,12 @@ value = {{ value = 42, type = "u32" }}
 
 #[test]
 fn header_includes_default_replace_and_suppress_without_changing_layout() {
-    let default_path = common::write_layout_file("default-includes", &include_layout("block", ""));
-    let default_header = mint_core::header::generate(&[BlockSelector::all(&default_path)]).unwrap();
-    let default_bytes =
-        common::build_block(&default_path, "block", ConversionMode::Checked, None).unwrap();
+    let default = include_layout("block", "");
+    let default_header = Layout::parse("default.toml", &default)
+        .unwrap()
+        .header(None)
+        .unwrap();
+    let default_bytes = common::build_block(&default, ConversionMode::Checked, None).unwrap();
 
     for (settings, expected) in [
         (
@@ -64,8 +71,11 @@ fn header_includes_default_replace_and_suppress_without_changing_layout() {
         ),
         ("[mint.header]\nincludes = []", vec![]),
     ] {
-        let path = common::write_layout_file("includes", &include_layout("block", settings));
-        let header = mint_core::header::generate(&[BlockSelector::all(&path)]).unwrap();
+        let layout = include_layout("block", settings);
+        let header = Layout::parse("includes.toml", &layout)
+            .unwrap()
+            .header(None)
+            .unwrap();
         assert_eq!(
             header
                 .lines()
@@ -81,7 +91,7 @@ fn header_includes_default_replace_and_suppress_without_changing_layout() {
                 .1
         );
         assert_eq!(
-            common::build_block(&path, "block", ConversionMode::Checked, None).unwrap(),
+            common::build_block(&layout, ConversionMode::Checked, None).unwrap(),
             default_bytes
         );
     }
@@ -154,13 +164,9 @@ fn combined_layouts_require_identical_effective_include_lists() {
             None,
         ),
     ] {
-        let first_path =
-            common::write_layout_file("first-includes", &include_layout("first", first));
-        let second_path =
-            common::write_layout_file("second-includes", &include_layout("second", second));
-        let result = mint_core::header::generate(&[
-            BlockSelector::all(&first_path),
-            BlockSelector::all(&second_path),
+        let result = combined_header(&[
+            Layout::parse("first.toml", &include_layout("first", first)).unwrap(),
+            Layout::parse("second.toml", &include_layout("second", second)).unwrap(),
         ]);
         if let Some(expected_includes) = expected_includes {
             let header = result.unwrap();
@@ -179,15 +185,15 @@ fn combined_layouts_require_identical_effective_include_lists() {
                 message.contains("[mint.header].includes must match"),
                 "{message}"
             );
-            assert!(message.contains(&first_path), "{message}");
-            assert!(message.contains(&second_path), "{message}");
+            assert!(message.contains("first.toml"), "{message}");
+            assert!(message.contains("second.toml"), "{message}");
         }
     }
 }
 
 #[test]
 fn maps_all_scalar_fixed_point_and_storage_types() {
-    let header = generate(
+    let header = Layout::parse(
         "header-types",
         r#"
 [mint]
@@ -229,8 +235,10 @@ pointers = { ref = ["target", 0], type = "u32[3]" }
 checksum = { checksum = "crc32", type = "u32" }
 bitmap = { type = "u64", bitmap = [{ bits = 64, name = "WholeField" }] }
 "#,
-        |path| vec![BlockSelector::all(path)],
-    );
+    )
+    .unwrap()
+    .header(None)
+    .unwrap();
 
     for declaration in [
         "uint8_t u8_value;",
@@ -270,7 +278,7 @@ bitmap = { type = "u64", bitmap = [{ bits = 64, name = "WholeField" }] }
 
 #[test]
 fn emits_fingerprint_values_for_firmware_comparison() {
-    let header = generate(
+    let header = Layout::parse(
         "header-fingerprint",
         r#"
 [mint]
@@ -292,8 +300,10 @@ length = 0x20
 [invalid.data]
 pointer = { ref = "missing", type = "u32" }
 "#,
-        |path| vec![BlockSelector::named(path, "block")],
-    );
+    )
+    .unwrap()
+    .header(Some("block"))
+    .unwrap();
 
     assert!(header.contains("#define BLOCK_START_ADDRESS 0x1000u"));
     assert!(header.contains("#define BLOCK_LENGTH 0x100u"));
@@ -325,13 +335,14 @@ length = 0x100
 [second.data]
 value = { value = 3, type = "u8" }
 "#;
-    let path = common::write_layout_file("header-order", layout);
+    let layouts = [Layout::parse("order.toml", layout).unwrap()];
     let selectors = [
-        BlockSelector::named(&path, "second"),
-        BlockSelector::named(&path, "first"),
+        BlockSelector::named("order.toml", "second"),
+        BlockSelector::named("order.toml", "first"),
     ];
-    let first = mint_core::header::generate(&selectors).expect("header generates");
-    let second = mint_core::header::generate(&selectors).expect("header regenerates");
+    let selection = Selection::from_layouts(&layouts, &selectors).unwrap();
+    let first = selection.header().expect("header generates");
+    let second = selection.header().expect("header regenerates");
 
     assert_eq!(first, second);
     assert!(first.contains("#define FIRST_START_ADDRESS 0x0u"));
@@ -472,8 +483,8 @@ x = {{ value = [1, 2], type = "u8[2]" }}
 
 #[test]
 fn combined_layouts_require_compatible_abi_rules() {
-    let layout = |block, abi| {
-        common::write_layout_file(
+    let layout = |block: &str, abi: &str| {
+        Layout::parse(
             block,
             &format!(
                 r#"
@@ -487,24 +498,31 @@ value = {{ value = 2, type = "u16" }}
 "#
             ),
         )
+        .unwrap()
     };
-    let generic = layout("generic", "generic-le");
-    let arm = layout("arm", "arm-aapcs32-le");
-    let tricore = layout("tricore", "tricore-eabi-le");
-    let c28x = layout("c28x", "ti-c28x-eabi");
 
-    for (first, second) in [(&generic, &tricore), (&tricore, &c28x)] {
-        let err =
-            mint_core::header::generate(&[BlockSelector::all(first), BlockSelector::all(second)])
-                .expect_err("incompatible ABIs should be rejected in one header");
+    for layouts in [
+        [
+            layout("generic", "generic-le"),
+            layout("tricore", "tricore-eabi-le"),
+        ],
+        [
+            layout("tricore", "tricore-eabi-le"),
+            layout("c28x", "ti-c28x-eabi"),
+        ],
+    ] {
+        let err = combined_header(&layouts)
+            .expect_err("incompatible ABIs should be rejected in one header");
         assert!(
             common::error_chain(&err).contains("cannot combine incompatible ABIs in one header"),
             "{err}"
         );
     }
 
-    let header =
-        mint_core::header::generate(&[BlockSelector::all(generic), BlockSelector::all(arm)])
-            .expect("ABIs sharing layout family and address-unit width combine cleanly");
+    let header = combined_header(&[
+        layout("generic", "generic-le"),
+        layout("arm", "arm-aapcs32-le"),
+    ])
+    .expect("ABIs sharing layout family and address-unit width combine cleanly");
     assert!(header.contains("} generic_t;") && header.contains("} arm_t;"));
 }

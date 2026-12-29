@@ -5,14 +5,10 @@ A layout is a TOML file describing one or more blocks. Each block is a contiguou
 ## File structure
 
 ```toml
-[mint]                      # required: settings for every block in the file
+[mint]
 abi = "generic-le"
 
-[mint.const]                # optional reusable literals
-[mint.checksum.crc32]       # optional named CRC configurations
-[mint.header]               # optional C header settings
-
-[config.header]             # one header and one data table per block
+[config.header]
 start_address = 0x8000
 length = 0x100
 
@@ -20,7 +16,7 @@ length = 0x100
 version = { name = "Version", type = "u16" }
 ```
 
-Layout files must use the `.toml` extension. Unknown keys are rejected everywhere. Blocks keep their declaration order, which is the order a whole-file selector builds, generates and fingerprints them.
+Save the layout with a `.toml` extension. Set `abi` once in `[mint]` and supply a `header` and `data` table for each block. Mint rejects unknown settings. Whole-file selectors process blocks in declaration order. The rest of this page uses layout fragments.
 
 Block names and every field path segment must be C identifiers matching `[_a-zA-Z][_a-zA-Z0-9]*` that are not C11 keywords or reserved underscore forms: block names cannot start with `_`, and field names cannot start with `__` or `_` followed by an uppercase letter. Quoted dotted data keys such as `"device.id"` are rejected because they would create one flat field; use unquoted dotted keys or nested tables. Other strings, such as data-source names, ref targets, const names and checksum names, are values and are quoted.
 
@@ -43,11 +39,15 @@ The required `abi` selects the layout rules for every block in the file. `mint a
 
 Every leaf takes its storage size, alignment, array stride, and type availability from the selected profile (inspect exact per-type tables with `mint abi show ABI`).
 
-Dotted paths form nested aggregates. Fields are placed in declaration order, and a branch sits where its first field appears, with its children in their own declaration order. Each branch aligns to the largest alignment of its children (TriCore and C28x raise any aggregate larger than one octet to at least 2 octets) and is tail-padded to a multiple of its alignment before the next sibling. The root `<block>.data` aggregate is tail-padded the same way, so the reserved size equals `sizeof` of the equivalent C struct. Alignment gaps and tail padding use the block's `padding` byte. Packed structs are not supported.
+Dotted paths form nested aggregates. Fields are placed in declaration order, and a branch sits where its first field appears, with its children in their own declaration order. Each branch aligns to its most strictly aligned child. TriCore and C28x raise the alignment of aggregates larger than one octet to at least two octets. Each struct, including the root, has enough tail padding to make its size a multiple of its alignment. Gaps and tail padding use the block's `padding` byte. Packed structs are unsupported.
+
+Mint reports sizes in octets. To compare with C, use `sizeof(config_t) * CHAR_BIT / 8`. On C28x, for example, `sizeof` counts 16-bit words.
 
 ### Addresses and output
 
-`start_address`, ref targets and literal ref addresses are in the ABI's address units; sizes, offsets and `length` are in octets. The ABI does not choose the output container: `--format hex` and `--format mot` both write standard octet-addressed records. For C28x, mint writes each target word address multiplied by two and requires an even `--record-width`, matching byte-addressed image tools and bootloaders; it does not emit TI's word-addressed HEX dialect.
+`start_address` and stored ref addresses use the ABI's address units. Sizes, offsets and `length` use octets. Both `--format hex` and `--format mot` write octet-addressed records.
+
+On C28x a block starting at word address `0x1000` appears at `0x2000` in the image. A ref to the block's first field still stores `0x1000`. Use an even `--record-width`. Tools that require TI's word-addressed HEX dialect must convert the output downstream.
 
 ## Block header
 
@@ -74,7 +74,7 @@ Every block also exposes `<block>.start_address` and `<block>.length` as consts 
 
 ## Fields
 
-Each key in `[<block>.data]` is a field path. A type string is shorthand for a table containing just `type`. Both forms look up the exact dotted path relative to the block. For example, `device.version` reads the flat JSON key `"device.version"` or the Excel row of that name. Use the table form for a field named `type` to distinguish it from a type declaration.
+Each key in `[<block>.data]` is a field path. For a scalar or array, a type string is shorthand for a table containing just `type`. Both forms look up the exact dotted path relative to the block. For example, `device.version` reads the flat JSON key `"device.version"` or the Excel row of that name. Use the table form for a field named `type` to distinguish it from a type declaration.
 
 ```toml
 [config.data]
@@ -96,8 +96,8 @@ Choose at most one of `value`, `const`, `bitmap`, `ref`, `checksum` or `fingerpr
 | `const` | Name of a const |
 | `name` | Data-source lookup key, matched exactly and case-sensitively |
 | `bind` | Per-member inputs for a [named record](#named-records) |
-| `default` | Fallback for the whole input, with the field's shape and conversion rules |
 | `bind_columns` | One named input array per scalar member of a [record array](#arrays-of-records) |
+| `default` | Fallback for the whole input, with the field's shape and conversion rules |
 | `bitmap` | Bit fields packed into one integer |
 | `ref` | Address of a field in the same block, or a literal address; an array makes a reflist |
 | `checksum` | Name of a `[mint.checksum.<name>]` configuration |
@@ -108,7 +108,7 @@ Choose at most one of `value`, `const`, `bitmap`, `ref`, `checksum` or `fingerpr
 
 Append one or two positive decimal dimensions to a scalar type. For example, `samples = "f32[8]"` holds eight elements and `grid = "i16[2][3]"` holds two rows of three. A single-element array such as `u8[1]` still expects an array or string.
 
-Mint 3 removes the `size` and `SIZE` keys. Change `type = "u16", size = 8` to `type = "u16[8]"`. For `SIZE`, also set `exact_size = true`. This length check is independent of numeric conversion mode. Oversized inputs always fail.
+`exact_size` controls length independently of the numeric conversion mode. Oversized inputs always fail.
 
 - Integers: `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i64` (signed values are two's complement).
 - Floats: `f32`, `f64` (IEEE 754).
@@ -118,7 +118,9 @@ Booleans are stored in integer types as 1 or 0.
 
 ### Named records
 
-Declare a shared C struct once under `[mint.types.<name>]`. Use a C identifier distinct from Mint's scalar types and the standard C typedefs in `<stdint.h>` and `<stddef.h>`. Member order determines storage. Members may be scalars, scalar arrays or other named records. Scalar and array members can declare defaults. Arrays also accept `exact_size`.
+Declare a shared C struct once under `[mint.types.<name>]`. Use a C identifier distinct from Mint's scalar types and the standard C typedefs in `<stdint.h>` and `<stddef.h>`. Member order determines storage.
+
+Members may be scalars, scalar arrays, other named records or one-dimensional arrays of records. Scalars and scalar arrays can declare defaults. Scalar arrays also accept `exact_size`. Put input names and fixed values in the instance binding. Keep refs, bitmaps, checksums and fingerprints outside named records.
 
 ```toml
 [mint.types.calibration_t]
@@ -177,14 +179,14 @@ left  = { gain = "Rear left gain",  offset = "Rear left offset" }
 right = { gain = "Rear right gain", offset = "Rear right offset" }
 ```
 
-For records with scalar members, use `bind_columns` instead when the source provides one array per member.
+Use `bind_columns` when the source supplies one array per member. It requires a record array with only scalar members. Choose either `bind` or `bind_columns` for an instance.
 
 ```toml
 [config.data]
 channels = { type = "calibration_t[2]", bind_columns = { gain = "Gains", offset = "Offsets" } }
 ```
 
-Mint pairs `Gains[i]` with `Offsets[i]` and stores the records consecutively, including each record's alignment padding. Each supplied array must have exactly two values here. If an entire input is missing, the member's default applies to every record.
+Mint pairs `Gains[i]` with `Offsets[i]` and stores the records consecutively, including each record's alignment padding. Each supplied array must have exactly two values here. If an entire column is missing, the member's default applies to every record. A missing column without a default fails the build.
 
 With no binding key, `channels = "calibration_t[2]"` reads flat keys such as `channels[0].gain`. Mint only reads columns when you specify `bind_columns`. References use the same zero-based paths with all three forms. The applied-values report contains an array of objects.
 
@@ -194,7 +196,7 @@ Mint converts inputs, defaults and literals when it builds a block. All modes re
 
 - **Checked** is the default in Mint 3. It checks bounds before rounding and requires whole numbers for integers and bitmap fields. Floating-point and fixed-point fields can round, including when the input is a large integer.
 - **`--strict`** also requires exact representation of the parsed number. This includes fixed-point fields.
-- **`--lenient`** restores the Mint 2 default. Out-of-range values saturate and fractions written to integers or bitmap fields truncate toward zero.
+- **`--lenient`** saturates out-of-range values and truncates fractional inputs toward zero for integers and bitmap fields.
 
 | Input and field type | Checked | `--strict` | `--lenient` |
 | --- | --- | --- | --- |
@@ -269,7 +271,7 @@ ptrs = { ref = ["table", 0, "table.count", 0x40001000], type = "u32[8]" }
 
 ### Checksums
 
-A checksum field stores a CRC-32 of every byte of the block's data before it, including alignment padding and earlier checksum fields. It requires a scalar `u32` and at least one preceding byte. Each configuration needs all five keys.
+A checksum field stores a CRC-32 over the emitted octets from the start of the block up to the field, including alignment padding and earlier checksums. This order also applies on C28x. It requires a scalar `u32` and at least one preceding byte. Each configuration needs all five keys.
 
 ```toml
 [mint.checksum.crc32]
@@ -280,6 +282,7 @@ ref_in = true        # reflect each input byte
 ref_out = true       # reflect the final value before xor_out
 
 [block.data]
+version = { value = 1, type = "u32" }
 crc = { checksum = "crc32", type = "u32" }
 ```
 
@@ -299,19 +302,23 @@ config_schema = { fingerprint = "config", type = "u64" }
 
 ## Validation
 
-`mint build`, `mint header` and `mint fingerprint` share layout checks for selected blocks before producing output. Each block's `data` must be a table of fields. Shared checks cover field layout, literal and const shapes and lengths, block length and address units, the output address range, checksum placement and configuration, and ref targets. Errors from these checks name the affected block. A block named only as a fingerprint target is resolved for its shape.
+`mint build`, `mint header`, `mint layout show` and `mint fingerprint` share layout checks for selected blocks before producing output. Each block's `data` must be a table of fields. Shared checks cover field layout, literal and const shapes and lengths, block length and address units, the output address range, checksum placement and configuration, and ref targets. Errors from these checks name the affected block. A block named only as a fingerprint target is resolved for its shape.
 
 `mint build` validates the selected layouts and checks their allocated ranges for overlap and address-unit compatibility before opening the data source. It checks numeric conversions and data-source values during encoding.
 
 ## C header
 
-`mint header` writes C11 for the selected blocks without a data source:
+`mint header` generates C11 from a layout alone. Each block becomes a `<block>_t` typedef. Dotted paths produce inline nested structs. Integer fields use fixed-width types from `<stdint.h>`, and `f32` and `f64` use `float` and `double`. Fixed-point fields use the matching integer type with the Mint type in a comment. Bitmap, checksum, ref and fingerprint fields are integers. Firmware must interpret ref values as target addresses.
 
-- a `<block>_t` typedef per block, with dotted paths as inline nested structs. Integer and float fields use `<stdint.h>` types; fixed-point fields use the integer type of their width with the mint type in a comment. Bitmap, checksum, ref and fingerprint fields are integers; refs are address values, not C pointers;
-- `<BLOCK>_START_ADDRESS` and `<BLOCK>_LENGTH`; `<BLOCK>_<PATH>_LEN` for one-dimensional arrays and `_ROWS` and `_COLS` for two-dimensional ones; `<BLOCK>_<PATH>_<NAME>_SHIFT` and `_MASK` for each bitmap sub-field with a `name`; `<BLOCK>_<PATH>_FINGERPRINT` with the expected value of each fingerprint field;
-- `_Static_assert` checks of every field offset and each block struct's size through `sizeof`, `offsetof` and `CHAR_BIT`, so compiling the header with the target compiler checks that it agrees with mint.
+| Generated macro | Meaning |
+| --- | --- |
+| `<BLOCK>_START_ADDRESS`, `<BLOCK>_LENGTH` | Start in target units and allocation in octets |
+| `<BLOCK>_<PATH>_LEN` | One-dimensional array length |
+| `<BLOCK>_<PATH>_ROWS`, `<BLOCK>_<PATH>_COLS` | Matrix dimensions |
+| `<BLOCK>_<PATH>_<NAME>_SHIFT`, `<BLOCK>_<PATH>_<NAME>_MASK` | Named bitmap region |
+| `<BLOCK>_<PATH>_FINGERPRINT` | Expected value of a fingerprint field |
 
-Mint checks each named type's member offsets and size once, then checks where each instance sits in its parent.
+Compile the header with the target compiler and flags. Its `_Static_assert` checks use `sizeof`, `offsetof` and `CHAR_BIT` to verify struct sizes and field offsets. Mint checks each named type once, then checks where each instance sits in its parent.
 
 When two blocks in a layout share a type, generate one header for both if the same C source file uses them together. Separate headers each define the type, so including both causes a duplicate typedef error. Each type name in a combined header must refer to one shared declaration. Avoid type and field names that the included headers define as macros, such as `NULL` and `INT_MAX`.
 
@@ -336,8 +343,10 @@ Beyond [validation](#validation), header generation rejects block or macro names
 
 ## ABI fingerprints
 
-A fingerprint is a 64-bit value identifying a block's resolved ABI, so firmware can reject data built for a different struct shape. It covers byte order, address-unit width, aggregate shape, offsets, scalar storage sizes, alignments, array strides, scalar and fixed-point types, array dimensions, bitmap widths and ref topology: a path target contributes its address-unit offset, size, alignment and whether it is a branch or a leaf, while a literal target, and each unused reflist slot, contributes only an opaque marker. A fingerprint field contributes as an ordinary `u64`, not its target or value, so a block can store its own fingerprint and blocks can reference each other without cycles.
+Firmware can compare the 64-bit fingerprint against the expected block shape. It covers byte order, address-unit width, aggregate structure, field offsets, scalar types (including fixed-point scaling), storage sizes, alignment, array dimensions and strides, and bitmap widths.
 
-A record array contributes its count, stride and element shape. A named record has the same fingerprint as an equivalent inline structure.
+- A named record has the same fingerprint as an equivalent inline structure. A record array contributes its count, stride and element shape.
+- A path ref contributes its target's offset in address units, size, alignment and kind (branch or leaf). Each literal address or unused reflist slot contributes only a marker.
+- A fingerprint field contributes as an ordinary `u64`. A block can store its own fingerprint and two blocks can reference each other.
 
-The ABI name, block and field names, values, the choice between `name`, `value` and `const`, block addresses, `length` and the padding byte do not contribute. Changing any of those keeps the fingerprint; changing the struct shape changes it.
+The ABI profile name, block and field names, input bindings, defaults, values, `exact_size`, block addresses, `length` and padding byte are excluded. Swapping two plain `u16` fields can leave the fingerprint unchanged while exchanging their meanings. Check offsets and applied values when migrating a layout. Keep saved inputs with the firmware revision that defines their names.

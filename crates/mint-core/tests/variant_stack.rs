@@ -3,7 +3,7 @@
 #[path = "common/mod.rs"]
 mod common;
 
-use mint_core::build::ConversionMode;
+use mint_core::ConversionMode;
 use mint_core::data::{ExcelDataSource, ExcelDataSourceOptions};
 
 #[test]
@@ -18,9 +18,7 @@ fn excel_values_follow_variant_priority_and_skip_empty_cells() {
         ]),
     )
     .expect("datasource load");
-    let path = common::write_layout_file(
-        "excel-variants",
-        r#"
+    let layout = r#"
 [mint]
 abi = "generic-le"
 
@@ -35,11 +33,10 @@ value2 = { name = "Value 2", type = "u8", default = 99 }
 flag = { name = "boolean", type = "u8" }
 name = { name = "DeviceName", type = "u8[9]" }
 absent = { type = "u8", default = 7 }
-"#,
-    );
+"#;
 
-    let bytes = common::build_block(&path, "block", ConversionMode::Strict, Some(&source))
-        .expect("block builds");
+    let bytes =
+        common::build_block(layout, ConversionMode::Strict, Some(&source)).expect("block builds");
 
     let mut expected = vec![
         55, // VarA wins over Debug (60) and Default (50)

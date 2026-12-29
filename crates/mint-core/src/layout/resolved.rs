@@ -1,6 +1,6 @@
 use super::MAX_RESOLVED_BLOCK_SIZE;
 use super::abi::{Abi, ScalarAbi, checked_octet_range};
-use super::block::{Block, Config, Entry};
+use super::block::{Block, Entry, Layout};
 pub(crate) use super::entry::LeafDimensions;
 use super::entry::{
     BitmapField, EntrySource, FingerprintTarget, Input, RefTarget, RefWidth, ValidatedRef,
@@ -248,7 +248,8 @@ pub(crate) enum ValidatedLiteral<'a> {
 pub(crate) enum BoundLeafKind<'a, F = u64> {
     Column(super::record::Column<'a>),
     DataSource {
-        name: Cow<'a, str>,
+        // Unnamed record members use the current path, including any row indices.
+        name: Option<Cow<'a, str>>,
         default: Option<&'a InputValue>,
     },
     Bitmap {
@@ -353,7 +354,7 @@ impl<'a> ResolvedLayout<'a> {
         &self,
         name: &'a str,
         block: &'a Block,
-        config: &'a Config,
+        config: &'a Layout,
     ) -> Result<StagedBlock<'a>, LayoutError> {
         let settings = &config.mint;
         let total_size = self.total_size();
@@ -606,7 +607,7 @@ fn collect_entry<'a>(
                     }
                 }
                 EntrySource::Ref(source) => {
-                    let validated = storage.validate_ref_typed(source)?;
+                    let validated = storage.validate_ref(source)?;
                     has_path_refs = match &validated {
                         ValidatedRef::Scalar { target, .. } => matches!(target, RefTarget::Path(_)),
                         ValidatedRef::List { targets, .. } => {
@@ -636,9 +637,6 @@ fn collect_entry<'a>(
         }
         Entry::Record(instance) => {
             let record = &instance.record;
-            if record.element.abi != abi {
-                return Err(layout_size_error("record ABI differs from layout ABI"));
-            }
             let coordinates = ResolvedCoordinates {
                 offset: 0,
                 size: record.size,
@@ -819,7 +817,7 @@ fn stage_leaf<'a>(
     leaf: &LayoutLeaf<ResolvedLeafKind<'a>>,
     block_name: &'a str,
     start_address: u32,
-    config: &'a Config,
+    config: &'a Layout,
     path: &[&str],
 ) -> Result<BoundLeafKind<'a, &'a str>, LayoutError> {
     match &leaf.kind {
@@ -833,7 +831,10 @@ fn stage_leaf<'a>(
                 .as_deref()
                 .map(Cow::Borrowed)
                 .unwrap_or_else(|| Cow::Owned(path.join(".")));
-            Ok(BoundLeafKind::DataSource { name, default })
+            Ok(BoundLeafKind::DataSource {
+                name: Some(name),
+                default,
+            })
         }
         ResolvedLeafKind::Bitmap {
             width,

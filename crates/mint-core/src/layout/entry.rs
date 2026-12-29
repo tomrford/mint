@@ -419,7 +419,8 @@ pub(crate) fn bitmap_regions(
     })
 }
 
-/// Validated non-zero dimensions for a leaf field.
+/// Declared shape of a field. `strict` represents `exact_size` and is independent
+/// of [`crate::ConversionMode`]. Each supplied matrix row must always fill its columns.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LeafDimensions {
     Scalar,
@@ -495,11 +496,7 @@ impl Storage {
         }
     }
 
-    pub fn validate_ref(&self, source: &RefSource) -> Result<(), LayoutError> {
-        self.validate_ref_typed(source).map(|_| ())
-    }
-
-    pub(crate) fn validate_ref_typed<'a>(
+    pub(crate) fn validate_ref<'a>(
         &self,
         source: &'a RefSource,
     ) -> Result<ValidatedRef<'a>, LayoutError> {

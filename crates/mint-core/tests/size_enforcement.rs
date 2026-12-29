@@ -1,16 +1,14 @@
-use mint_core::build::{BlockSelector, ConversionMode};
 use mint_core::data::JsonDataSource;
+use mint_core::{ConversionMode, Layout};
 
 #[path = "common/mod.rs"]
 mod common;
 
 #[test]
 fn materialized_block_limit_fails_before_allocation() {
-    let size = mint_core::layout::MAX_RESOLVED_BLOCK_SIZE + 1;
-    let layout = common::write_layout_file(
-        "materialized_block_limit",
-        &format!(
-            r#"
+    let size = 256 * 1024 * 1024 + 1;
+    let layout = format!(
+        r#"
 [mint]
 abi = "generic-le"
 
@@ -21,11 +19,13 @@ length = {size}
 [block.data]
 value = {{ value = "", type = "u8[{size}]" }}
 "#
-        ),
     );
 
-    let error = common::build_block(&layout, "block", ConversionMode::Checked, None)
-        .expect_err("oversized materialized block should be rejected before allocation");
+    let error = Layout::parse("large.toml", &layout)
+        .unwrap()
+        .prepare(None)
+        .err()
+        .expect("oversized materialized block should be rejected before allocation");
     let chain = common::error_chain(&error);
     assert!(
         chain.contains("exceeds Mint's materialized block limit"),
@@ -35,22 +35,8 @@ value = {{ value = "", type = "u8[{size}]" }}
 
 #[test]
 fn zero_extent_arrays_fail_during_block_build() {
-    let layout = common::write_layout_file(
-        "zero_extent_layout",
-        r#"
-[mint]
-abi = "generic-le"
-
-[block.header]
-start_address = 0x1000
-length = 0x20
-
-[block.data]
-values = { value = [], type = "u8[0]" }
-"#,
-    );
-
-    let error = common::build_block(&layout, "block", ConversionMode::Checked, None)
+    let layout = literal_layout(r#"values = { value = [], type = "u8[0]" }"#);
+    let error = common::build_block(&layout, ConversionMode::Checked, None)
         .expect_err("zero-extent arrays are invalid layouts");
     let chain = common::error_chain(&error);
     assert!(
@@ -81,25 +67,34 @@ length = 0x40
     )
 }
 
-/// Static layout errors are knowable from the layout alone, so `build`,
-/// `header`, and `fingerprint` must accept and reject them alike.
-#[test]
-fn static_validation_is_consistent_across_build_header_and_fingerprint() {
-    let outcomes = |name: &str, layout: &str| {
-        let path = common::write_layout_file(name, layout);
-        [
-            common::build_block(&path, "block", ConversionMode::Checked, None)
-                .map(drop)
-                .map_err(|error| common::error_chain(&error)),
-            mint_core::header::generate(&[BlockSelector::all(&path)])
-                .map(drop)
-                .map_err(|error| common::error_chain(&error)),
-            mint_core::fingerprint::load(&BlockSelector::all(&path))
-                .map(drop)
-                .map_err(|error| common::error_chain(&error)),
-        ]
-    };
+/// Reject static errors before any data source is opened, including in an editor.
+fn assert_static_error(toml: &str, expected: &[&str]) {
+    let layout = Layout::parse("invalid.toml", toml).unwrap();
+    for (operation, result) in [
+        ("prepare", layout.prepare(None).map(drop)),
+        ("header", layout.header(None).map(drop)),
+        (
+            "inspect",
+            layout.inspect(None).map(drop).map_err(Into::into),
+        ),
+        (
+            "fingerprint",
+            layout.fingerprints(None).map(drop).map_err(Into::into),
+        ),
+    ] {
+        let Err(error) = result else {
+            panic!("{operation} accepted {toml}, expected {expected:?}");
+        };
+        let message = common::error_chain(&error);
+        assert!(
+            message.contains("block 'block'") && expected.iter().all(|part| message.contains(part)),
+            "{operation} expected {expected:?} for {toml}, got {message}"
+        );
+    }
+}
 
+#[test]
+fn valid_literal_shapes_build_and_describe_the_same_block() {
     let valid = literal_layout(
         r#"
 scalar = { const = "magic", type = "u32" }
@@ -109,19 +104,27 @@ octets = { const = "octets", type = "u8[4]", exact_size = true }
 padded = { value = [1, 2], type = "u8[4]" }
 "#,
     );
-    for outcome in outcomes("literal_shape_valid", &valid) {
-        outcome.expect("valid literal shapes pass every command");
-    }
+    let layout = Layout::parse("valid.toml", &valid).unwrap();
+    let plan = layout.prepare(None).unwrap();
+    let image = plan.build(None, Default::default()).unwrap();
+    assert_eq!(
+        layout.inspect(None).unwrap()[0].layout_stats.reserved_size,
+        20
+    );
+    assert_eq!(
+        image.ranges[0].bytestream,
+        [
+            0xef, 0xbe, 0xad, 0xde, b'A', 0, b'B', 0, b'A', b'B', 0xff, 0xff, 192, 168, 1, 10, 1,
+            2, 0xff, 0xff
+        ]
+    );
+    layout.header(None).unwrap();
+    layout.fingerprints(None).unwrap();
+}
 
-    let mut cases: Vec<(String, Vec<&str>)> = vec![
-        (
-            literal_layout(r#"v = { type = "u8[2]", exact_size = true, default = [1] }"#),
-            vec!["smaller than defined size"],
-        ),
-        (
-            literal_layout(r#"m = { type = "u8[2][2]", default = [[1]] }"#),
-            vec!["column count mismatch"],
-        ),
+#[test]
+fn static_validation_rejects_invalid_blocks_across_operations() {
+    for (toml, expected) in [
         (
             r#"
 [mint]
@@ -132,8 +135,7 @@ length = 0x40
 [block.data]
 type = "u8"
 value = 7
-"#
-            .to_owned(),
+"#,
             vec!["block data must be a table of fields"],
         ),
         (
@@ -145,8 +147,7 @@ start_address = 0x1000
 length = 4
 [block.data]
 value = { value = 1, type = "u64" }
-"#
-            .to_owned(),
+"#,
             vec!["resolved layout size (8 octets) exceeds configured block length (4 octets)"],
         ),
         (
@@ -164,8 +165,7 @@ start_address = 0
 length = 16
 [block.data]
 checksum = { checksum = "crc32", type = "u32" }
-"#
-            .to_owned(),
+"#,
             vec!["Checksum must follow at least one data byte"],
         ),
         (
@@ -178,8 +178,7 @@ length = 16
 [block.data]
 target = { value = 1, type = "u32" }
 pointer = { ref = "target", type = "u16" }
-"#
-            .to_owned(),
+"#,
             vec![
                 "ref 'pointer' target 'target'",
                 "does not fit storage type u16",
@@ -194,8 +193,7 @@ start_address = 0xFFFFFFFF
 length = 8
 [block.data]
 value = { value = 1, type = "u64" }
-"#
-            .to_owned(),
+"#,
             vec!["exceeds the 32-bit address space"],
         ),
         (
@@ -207,12 +205,25 @@ start_address = 0xFFFFF000
 length = 0x2000
 [block.data]
 value = { value = 1, type = "u8" }
-"#
-            .to_owned(),
+"#,
             vec!["exceeds the 32-bit address space"],
         ),
-    ];
+    ] {
+        assert_static_error(toml, &expected);
+    }
+}
+
+#[test]
+fn static_validation_rejects_invalid_literal_shapes_across_operations() {
     for (data, expected) in [
+        (
+            r#"v = { type = "u8[2]", exact_size = true, default = [1] }"#,
+            vec!["smaller than defined size"],
+        ),
+        (
+            r#"m = { type = "u8[2][2]", default = [[1]] }"#,
+            vec!["column count mismatch"],
+        ),
         (
             r#"nested.value = { const = "missing", type = "u32" }"#,
             vec![
@@ -273,56 +284,22 @@ value = { value = 1, type = "u8" }
             vec!["Cannot convert string to scalar type"],
         ),
     ] {
-        cases.push((literal_layout(data), expected));
+        assert_static_error(&literal_layout(data), &expected);
     }
-
-    let mut mismatches = Vec::new();
-    for (layout, expected) in cases {
-        for (command, outcome) in ["build", "header", "fingerprint"]
-            .into_iter()
-            .zip(outcomes("static_invalid", &layout))
-        {
-            match outcome {
-                Err(message)
-                    if message.contains("block 'block'")
-                        && expected.iter().all(|needle| message.contains(needle)) => {}
-                other => mismatches.push(format!("{command} for {expected:?}: {other:?}")),
-            }
-        }
-    }
-    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
 #[test]
 fn exact_size_accepts_exact_and_rejects_underfilled_1d() {
-    let write_layout = |name: &str, values: &str| {
-        common::write_layout_file(
-            name,
-            &format!(
-                r#"
-[mint]
-abi = "generic-le"
-
-[block.header]
-start_address = 0x80000
-length = 0x100
-padding = 0xFF
-
-[block.data]
-values = {{ value = [{values}], type = "u16[5]", exact_size = true }}
-"#
-            ),
-        )
-    };
-
-    let exact = write_layout("exact_size_exact", "1, 2, 3, 4, 5");
-    let bytes = common::build_block(&exact, "block", ConversionMode::Checked, None)
+    let exact = literal_layout(
+        r#"values = { value = [1, 2, 3, 4, 5], type = "u16[5]", exact_size = true }"#,
+    );
+    let bytes = common::build_block(&exact, ConversionMode::Checked, None)
         .expect("exact_size should accept an exact array length");
     assert_eq!(&bytes[..10], &[1, 0, 2, 0, 3, 0, 4, 0, 5, 0]);
 
-    let underfilled = write_layout("exact_size_underfilled", "1, 2, 3");
-
-    let error = common::build_block(&underfilled, "block", ConversionMode::Checked, None)
+    let underfilled =
+        literal_layout(r#"values = { value = [1, 2, 3], type = "u16[5]", exact_size = true }"#);
+    let error = common::build_block(&underfilled, ConversionMode::Checked, None)
         .expect_err("exact_size should reject underfilled array");
     let chain = common::error_chain(&error);
     assert!(
@@ -333,20 +310,9 @@ values = {{ value = [{values}], type = "u16[5]", exact_size = true }}
 
 #[test]
 fn exact_size_rejects_underfilled_2d() {
-    let layout_toml = r#"
-[mint]
-abi = "generic-le"
-
-[block.header]
-start_address = 0x80000
-length = 0x1000
-padding = 0xFF
-
-[block.data]
-matrix = { name = "CalibrationMatrix", type = "i16[5][3]", exact_size = true }
-"#;
-
-    let path = common::write_layout_file("test_exact_size_2d", layout_toml);
+    let layout = literal_layout(
+        r#"matrix = { name = "CalibrationMatrix", type = "i16[5][3]", exact_size = true }"#,
+    );
 
     let ds = JsonDataSource::from_str(
         r#"{"Default":{"CalibrationMatrix":[[1,2,3],[4,5,6],[7,8,9]]}}"#,
@@ -354,7 +320,7 @@ matrix = { name = "CalibrationMatrix", type = "i16[5][3]", exact_size = true }
     )
     .expect("matrix loads");
 
-    let error = common::build_block(&path, "block", ConversionMode::Checked, Some(&ds))
+    let error = common::build_block(&layout, ConversionMode::Checked, Some(&ds))
         .expect_err("exact_size should reject underfilled 2D array");
     let chain = common::error_chain(&error);
     assert!(
@@ -373,7 +339,7 @@ fn removed_size_keys_are_unknown_fields() {
         ("size = 5, SIZE = 10", "'size', 'SIZE'"),
     ] {
         let layout = literal_layout(&format!(r#"values = {{ type = "u16", {keys} }}"#));
-        let error = mint_core::layout::parse_toml_layout(&layout)
+        let error = Layout::parse("size_enforcement.toml", &layout)
             .unwrap_err()
             .to_string();
         assert!(
@@ -385,16 +351,13 @@ fn removed_size_keys_are_unknown_fields() {
 
 #[test]
 fn shorthand_preserves_single_element_arrays_and_matrix_padding() {
-    let path = common::write_layout_file(
-        "array_shorthand",
-        &literal_layout("single = \"u8[1]\"\ngrid = \"uq8.8[2][2]\""),
-    );
+    let layout = literal_layout("single = \"u8[1]\"\ngrid = \"uq8.8[2][2]\"");
     let ds = JsonDataSource::from_str(
         r#"{"Default":{"single":[7],"grid":[[1.5,2]]}}"#,
         &["Default".into()],
     )
     .unwrap();
-    let bytes = common::build_block(&path, "block", ConversionMode::Strict, Some(&ds)).unwrap();
+    let bytes = common::build_block(&layout, ConversionMode::Strict, Some(&ds)).unwrap();
     assert_eq!(bytes, [7, 0xff, 0x80, 1, 0, 2, 0xff, 0xff, 0xff, 0xff]);
 }
 
@@ -409,13 +372,13 @@ fn invalid_array_types_and_scalar_length_checks_are_rejected() {
         "u8[18446744073709551616]",
     ] {
         let layout = literal_layout(&format!(r#"values = "{ty}""#));
-        let error = mint_core::layout::parse_toml_layout(&layout)
+        let error = Layout::parse("size_enforcement.toml", &layout)
             .unwrap_err()
             .to_string();
         assert!(error.contains(ty), "{error}");
     }
     let layout = literal_layout(r#"value = { type = "u16", exact_size = true }"#);
-    let error = mint_core::layout::parse_toml_layout(&layout)
+    let error = Layout::parse("size_enforcement.toml", &layout)
         .unwrap_err()
         .to_string();
     assert!(error.contains("exact_size requires an array"), "{error}");

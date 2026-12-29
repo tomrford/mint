@@ -1,0 +1,21 @@
+{
+  "Default": {
+    "TemperatureMax": 50,
+    "Value 2": 2,
+    "boolean": true,
+    "Label": "dflt",
+    "Samples": [1, 2, 3]
+  },
+  "Debug": {
+    "TemperatureMax": 60,
+    "Value 2": null,
+    "debugMode": true,
+    "Samples": [4, 5, 6]
+  },
+  "VarA": {
+    "TemperatureMax": 55,
+    "Value 2": null,
+    "boolean": false,
+    "Label": "varA"
+  }
+}

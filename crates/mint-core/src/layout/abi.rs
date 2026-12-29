@@ -5,7 +5,8 @@ use std::str::FromStr;
 use serde::Deserialize;
 
 use super::error::LayoutError;
-use super::scalar_type::{IntWidth, ScalarType};
+use super::scalar_type::IntWidth;
+pub use super::scalar_type::{FixedPointType, ScalarType};
 
 /// Named ABI profile selected by a layout's `[mint].abi` setting.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]

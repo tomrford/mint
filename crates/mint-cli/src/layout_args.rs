@@ -1,6 +1,6 @@
 use clap::Args;
-use mint_core::build::{BlockSelector, ConversionMode};
-use mint_core::layout::error::LayoutError;
+use mint_core::error::LayoutError;
+use mint_core::{BlockSelector, ConversionMode};
 
 pub fn parse_block_arg(block: &str) -> Result<BlockSelector, LayoutError> {
     if let Some((file, name)) = block.rsplit_once('#') {

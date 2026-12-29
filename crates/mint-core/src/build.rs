@@ -1,18 +1,15 @@
 use crate::data::DataSource;
-use crate::data::error::DataError;
 use crate::error::MintError;
 use crate::inspect::{BlockLayout, describe};
 use crate::layout::abi::uniform_address_unit_octets;
 use crate::layout::emit;
-pub use crate::layout::selection::{BlockSelector, NamedLayout};
-use crate::layout::selection::{FileSelection, PreparedSelection, SelectedBlock, SelectionError};
+use crate::layout::selection::{Operation, PreparedSelection, SelectedBlock};
 use crate::layout::used_values::ValueCollector;
 use crate::output;
 use crate::output::error::OutputError;
 use crate::output::{DataRange, OutputFormat};
 use rayon::prelude::*;
-use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Space in octets fixed by a block's layout, independent of input values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,10 +69,6 @@ impl BlockStat {
         u64::from(allocated) / unit_octets
     }
 
-    pub fn space_reserved_pct(&self) -> f64 {
-        self.layout_stats.space_reserved_pct()
-    }
-
     /// Octets occupied by applied values, including generated fields.
     pub fn data_size(&self) -> u32 {
         self.layout_stats.field_capacity() - self.unused_capacity
@@ -99,7 +92,6 @@ fn percentage(size: u64, allocated: u64) -> f64 {
 
 #[derive(Debug, Default)]
 pub struct BuildStats {
-    pub blocks_processed: usize,
     pub total_allocated: u64,
     pub total_reserved: u64,
     pub total_alignment_padding: u64,
@@ -108,12 +100,7 @@ pub struct BuildStats {
 }
 
 impl BuildStats {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn add_block(&mut self, stat: BlockStat) {
-        self.blocks_processed += 1;
+    fn add_block(&mut self, stat: BlockStat) {
         self.total_allocated += u64::from(stat.layout_stats.allocated_size);
         self.total_reserved += u64::from(stat.layout_stats.reserved_size);
         self.total_alignment_padding += u64::from(stat.layout_stats.alignment_padding);
@@ -155,34 +142,22 @@ pub enum ConversionMode {
     Strict,
 }
 
-#[derive(Clone)]
-pub struct BuildRequest<'a> {
-    pub blocks: Vec<BlockSelector>,
-    pub data_source: Option<&'a dyn DataSource>,
-    pub conversion: ConversionMode,
-    pub capture_values: bool,
-}
-
-pub struct BuildFromLayoutsRequest<'a> {
-    pub layouts: Vec<NamedLayout>,
-    pub blocks: Vec<BlockSelector>,
-    pub data_source: Option<&'a dyn DataSource>,
-    pub conversion: ConversionMode,
-    pub capture_values: bool,
-}
-
+/// The image and statistics for one build. Independent of the borrowed layout and inputs.
 #[derive(Debug)]
 pub struct BuildArtifact {
     /// Emitted payloads in the same order as [`BuildStats::block_stats`].
     pub ranges: Vec<DataRange>,
     pub stats: BuildStats,
     /// Values applied after numeric conversion, by layout, block and field path.
+    /// The report includes defaults and generated fields. Input bindings may
+    /// have different names and shapes, so save the original inputs to replay edits.
     /// Fractional fixed-point values that exceed f64 precision are decimal strings.
     pub used_values: Option<serde_json::Value>,
 }
 
 impl BuildArtifact {
-    /// Render the emitted ranges at their octet addresses.
+    /// Render the emitted ranges at their octet addresses. The record width
+    /// is 1 to 128 data octets and must span whole target address units.
     pub fn render(&self, format: OutputFormat, record_width: usize) -> Result<String, OutputError> {
         output::render(&self.ranges, record_width, format)
     }
@@ -194,55 +169,7 @@ struct BlockBuildResult {
     used_values: Option<serde_json::Value>,
 }
 
-pub fn build(request: BuildRequest<'_>) -> Result<BuildArtifact, MintError> {
-    build_from_files(
-        &request.blocks,
-        request.conversion,
-        request.capture_values,
-        || Ok(request.data_source),
-    )
-}
-
-/// Build selected blocks, loading the data source after their static validation.
-pub fn build_with_data_source(
-    blocks: &[BlockSelector],
-    conversion: ConversionMode,
-    capture_values: bool,
-    load_data_source: impl FnOnce() -> Result<Option<Box<dyn DataSource>>, DataError>,
-) -> Result<BuildArtifact, MintError> {
-    build_from_files(blocks, conversion, capture_values, load_data_source)
-}
-
-fn build_from_files<'a, S: Deref<Target = dyn DataSource + 'a>>(
-    blocks: &[BlockSelector],
-    conversion: ConversionMode,
-    capture_values: bool,
-    load_data_source: impl FnOnce() -> Result<Option<S>, DataError>,
-) -> Result<BuildArtifact, MintError> {
-    let files = FileSelection::load(blocks)?;
-    let prepared = PreparedBuild::from_selection(files.prepare())?;
-    let source = load_data_source()?;
-    prepared.build(
-        source.as_deref(),
-        BuildOptions {
-            conversion,
-            capture_values,
-        },
-    )
-}
-
-pub fn build_from_layouts(
-    request: BuildFromLayoutsRequest<'_>,
-) -> Result<BuildArtifact, MintError> {
-    PreparedBuild::new(&request.layouts, &request.blocks)?.build(
-        request.data_source,
-        BuildOptions {
-            conversion: request.conversion,
-            capture_values: request.capture_values,
-        },
-    )
-}
-
+/// Per-build settings. The default checks numeric bounds and omits the applied-values report.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BuildOptions {
     pub conversion: ConversionMode,
@@ -257,34 +184,18 @@ pub struct PreparedBuild<'a> {
 }
 
 impl<'a> PreparedBuild<'a> {
-    pub fn new(layouts: &'a [NamedLayout], blocks: &[BlockSelector]) -> Result<Self, MintError> {
-        Self::from_selection(PreparedSelection::named(layouts, blocks))
-    }
-
-    fn from_selection(
-        selection: Result<PreparedSelection<'a>, SelectionError>,
-    ) -> Result<Self, MintError> {
-        let selection = selection.map_err(|error| match error {
-            SelectionError::Layout(error) => error.into(),
-            SelectionError::InBlock {
-                block,
-                layout_file,
-                source,
-            } => MintError::InBlock {
-                block_name: block,
-                layout_file,
-                source: Box::new((*source).into()),
-            },
-        })?;
+    pub(crate) fn from_selection(selection: PreparedSelection<'a>) -> Result<Self, MintError> {
         check_allocations(&selection)?;
         Ok(Self { selection })
     }
 
-    /// Inspect input bindings and storage in selection order, paired with the layout name.
-    pub fn inspect(&self) -> impl ExactSizeIterator<Item = (&Path, BlockLayout<'_>)> {
+    /// Inspect input bindings and storage in selection order. Each iteration
+    /// expands record arrays into individual fields. Retain the results when
+    /// displaying the same layout across edits.
+    pub fn inspect(&self) -> impl ExactSizeIterator<Item = BlockLayout<'_>> {
         self.selection
             .blocks()
-            .map(|job| (job.path, describe(job.name, job.plan)))
+            .map(|job| describe(job.path, job.name, job.plan))
     }
 
     /// Generate a C11 header for these same blocks.
@@ -293,6 +204,8 @@ impl<'a> PreparedBuild<'a> {
     }
 
     /// Emit fresh blocks without retaining any values from previous builds.
+    /// Pass `None` if the layout supplies all required values. An invalid edit
+    /// returns an error and leaves the plan ready for another build.
     pub fn build(
         &self,
         data_source: Option<&dyn DataSource>,
@@ -310,7 +223,7 @@ impl<'a> PreparedBuild<'a> {
             None
         };
 
-        let mut stats = BuildStats::new();
+        let mut stats = BuildStats::default();
         let ranges = results
             .into_iter()
             .map(|result| {
@@ -332,40 +245,32 @@ fn build_single_bytestream(
     data_source: Option<&dyn DataSource>,
     options: BuildOptions,
 ) -> Result<BlockBuildResult, MintError> {
-    let result = (|| {
-        let block = job.plan.block;
-        let mut collector = ValueCollector::new(options.capture_values);
+    let block = job.plan.block;
+    let mut collector = ValueCollector::new(options.capture_values);
 
-        let build_output =
-            emit::emit_block(job.plan, data_source, options.conversion, &mut collector)?;
+    let build_output = emit::emit_block(job.plan, data_source, options.conversion, &mut collector)
+        .map_err(|e| Operation::Build.error(job.path, job.name, e))?;
 
-        let data_range = DataRange {
-            start_address: block.header.start_address,
-            address_unit_bits: job.plan.abi.address_unit_bits(),
-            bytestream: build_output.bytestream,
-        };
+    let data_range = DataRange {
+        start_address: block.header.start_address,
+        address_unit_bits: job.plan.abi.address_unit_bits(),
+        bytestream: build_output.bytestream,
+    };
 
-        let stat = BlockStat {
-            layout: job.path.to_path_buf(),
-            block: job.name.to_owned(),
-            start_address: data_range.start_address,
-            address_unit_bits: data_range.address_unit_bits,
-            layout_stats: job.plan.layout_stats,
-            unused_capacity: build_output.unused_capacity,
-            checksum_values: build_output.checksum_values,
-        };
+    let stat = BlockStat {
+        layout: job.path.to_path_buf(),
+        block: job.name.to_owned(),
+        start_address: data_range.start_address,
+        address_unit_bits: data_range.address_unit_bits,
+        layout_stats: job.plan.layout_stats,
+        unused_capacity: build_output.unused_capacity,
+        checksum_values: build_output.checksum_values,
+    };
 
-        Ok(BlockBuildResult {
-            data_range,
-            stat,
-            used_values: collector.into_value(),
-        })
-    })();
-
-    result.map_err(|e| MintError::InBlock {
-        block_name: job.name.to_owned(),
-        layout_file: job.path.display().to_string(),
-        source: Box::new(e),
+    Ok(BlockBuildResult {
+        data_range,
+        stat,
+        used_values: collector.into_value(),
     })
 }
 

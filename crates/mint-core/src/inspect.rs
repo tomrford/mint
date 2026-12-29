@@ -1,19 +1,28 @@
 //! Inspect resolved storage and parameter uses without loading any data.
-pub use crate::build::LayoutStats;
+//!
+//! A [`Field::path`] describes where a result appears in its block. [`Source`]
+//! describes where the input comes from. Several fields can read the same
+//! input with different defaults and conversions.
+use crate::build::LayoutStats;
+use crate::layout::Layout;
 use crate::layout::abi::{Abi, ScalarAbi};
-use crate::layout::block::Config;
 pub use crate::layout::entry::LeafDimensions as Dimensions;
 use crate::layout::entry::bitmap_regions;
 use crate::layout::error::LayoutError;
 use crate::layout::path::{self, Segment};
-use crate::layout::resolved::{BoundLeafKind, LayoutNode, PlannedBlock, PlannedBranch};
+use crate::layout::resolved::{
+    BoundLeafKind, LayoutNode, PlannedBlock, PlannedBranch, PlannedLeaf,
+};
 use crate::layout::scalar_type::ScalarType;
 use crate::layout::selection::{plan_layout, select_blocks};
 use crate::layout::value::InputValue;
 use std::borrow::Cow;
+use std::path::Path;
 
 #[derive(Debug)]
 pub struct BlockLayout<'a> {
+    /// The [layout name](Layout::name) disambiguates blocks from different files.
+    pub layout: &'a Path,
     pub name: &'a str,
     pub abi: Abi,
     /// Start address in target address units.
@@ -66,10 +75,12 @@ pub enum Source<'a> {
         len: usize,
         default: Option<&'a InputValue>,
     },
+    /// Scalar, array, matrix or string. The name includes any explicit binding.
     Input {
         name: Cow<'a, str>,
         default: Option<&'a InputValue>,
     },
+    /// Each named region reads an input independently.
     Bitmap(Vec<BitField<'a>>),
     Literal,
     Reference,
@@ -86,31 +97,36 @@ pub struct BitField<'a> {
     pub input: Option<&'a str>,
 }
 
-/// Inspect one block, or all blocks in declaration order. Performs the same
-/// layout resolution and binding as header generation without requiring a data source.
-pub fn layout<'a>(
-    config: &'a Config,
-    block: Option<&str>,
-) -> Result<Vec<BlockLayout<'a>>, LayoutError> {
-    let roots = select_blocks(config, block, None)?;
-    if roots.is_empty() {
-        return Err(LayoutError::NoBlocksProvided);
+impl Layout {
+    /// Inspect one block, or all blocks in declaration order. Performs the same
+    /// layout resolution and binding as header generation. If you already have a
+    /// plan, use [`crate::PreparedBuild::inspect`] to reuse its resolved layout.
+    pub fn inspect(&self, block: Option<&str>) -> Result<Vec<BlockLayout<'_>>, LayoutError> {
+        let roots = select_blocks(self, block)?;
+        if roots.is_empty() {
+            return Err(LayoutError::NoBlocksProvided);
+        }
+        let planned = plan_layout(
+            self,
+            roots.iter().map(|(name, block)| (name.as_str(), block)),
+        )?;
+        Ok(planned
+            .blocks
+            .iter()
+            .map(|(name, plan)| describe(self.name(), name, plan))
+            .collect())
     }
-    let planned = plan_layout(
-        config,
-        roots.iter().map(|(name, block)| (name.as_str(), block)),
-    )?;
-    Ok(planned
-        .blocks
-        .iter()
-        .map(|(name, plan)| describe(name, plan))
-        .collect())
 }
 
-pub(crate) fn describe<'a>(name: &'a str, plan: &PlannedBlock<'a>) -> BlockLayout<'a> {
+pub(crate) fn describe<'a>(
+    layout: &'a Path,
+    name: &'a str,
+    plan: &PlannedBlock<'a>,
+) -> BlockLayout<'a> {
     let mut fields = Vec::new();
     collect(&plan.root, &mut Vec::new(), &mut fields);
     BlockLayout {
+        layout,
         name,
         abi: plan.abi,
         start_address: plan.block.header.start_address,
@@ -173,43 +189,21 @@ fn collect<'a>(
                                     tail_padding: record.tail_padding,
                                 },
                             },
-                            Visit::Leaf(leaf) => Field {
-                                path,
-                                offset: leaf.coordinates.offset,
-                                size: leaf.coordinates.size,
-                                alignment: leaf.coordinates.alignment,
-                                kind: FieldKind::Leaf {
-                                    scalar_type: leaf.scalar_type,
-                                    scalar_abi: leaf.scalar_abi,
-                                    dimensions: leaf.dimensions,
-                                    source: source(&leaf.kind),
-                                },
-                            },
+                            Visit::Leaf(leaf) => describe_leaf(path, &leaf),
                         });
                         Ok::<_, std::convert::Infallible>(())
                     },
                 );
             }
             LayoutNode::Branch(child) => collect(child, path, fields),
-            LayoutNode::Leaf(leaf) => fields.push(Field {
-                path: path::display(path),
-                offset: leaf.coordinates.offset,
-                size: leaf.coordinates.size,
-                alignment: leaf.coordinates.alignment,
-                kind: FieldKind::Leaf {
-                    scalar_type: leaf.scalar_type,
-                    scalar_abi: leaf.scalar_abi,
-                    dimensions: leaf.dimensions,
-                    source: source(&leaf.kind),
-                },
-            }),
+            LayoutNode::Leaf(leaf) => fields.push(describe_leaf(path::display(path), leaf)),
         }
         path.truncate(parent);
     }
 }
 
-fn source<'a>(kind: &BoundLeafKind<'a>) -> Source<'a> {
-    match kind {
+fn describe_leaf<'a>(path: String, leaf: &PlannedLeaf<'a>) -> Field<'a> {
+    let source = match &leaf.kind {
         BoundLeafKind::Column(c) => Source::Column {
             name: c.name,
             index: c.index,
@@ -217,7 +211,7 @@ fn source<'a>(kind: &BoundLeafKind<'a>) -> Source<'a> {
             default: c.default,
         },
         BoundLeafKind::DataSource { name, default } => Source::Input {
-            name: name.clone(),
+            name: name.clone().unwrap_or_else(|| Cow::Owned(path.clone())),
             default: *default,
         },
         BoundLeafKind::Bitmap { fields, .. } => Source::Bitmap(
@@ -233,5 +227,17 @@ fn source<'a>(kind: &BoundLeafKind<'a>) -> Source<'a> {
         BoundLeafKind::Ref { .. } | BoundLeafKind::RefList { .. } => Source::Reference,
         BoundLeafKind::Checksum(_) => Source::Checksum,
         BoundLeafKind::Fingerprint(_) => Source::Fingerprint,
+    };
+    Field {
+        path,
+        offset: leaf.coordinates.offset,
+        size: leaf.coordinates.size,
+        alignment: leaf.coordinates.alignment,
+        kind: FieldKind::Leaf {
+            scalar_type: leaf.scalar_type,
+            scalar_abi: leaf.scalar_abi,
+            dimensions: leaf.dimensions,
+            source,
+        },
     }
 }

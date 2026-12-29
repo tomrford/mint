@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use clap::Args;
-pub use mint_core::output::OutputFormat;
+pub use mint_core::OutputFormat;
 
 #[derive(Args, Debug, Clone)]
 pub struct OutputArgs {
@@ -52,12 +52,13 @@ pub struct OutputArgs {
 impl OutputArgs {
     pub fn extension_warning(&self) -> Option<String> {
         let extension = self.out.extension()?.to_str()?.to_ascii_lowercase();
-        if !self.format.extension_conflicts(&extension) {
-            return None;
-        }
+        let expected = match (self.format, extension.as_str()) {
+            (OutputFormat::Hex, "mot" | "srec" | "s19" | "s28" | "s37") => "Intel HEX",
+            (OutputFormat::Mot, "hex" | "ihex" | "ihx") => "Motorola S-Record",
+            _ => return None,
+        };
         Some(format!(
-            "output extension '.{extension}' does not match {} format",
-            self.format.display_name()
+            "output extension '.{extension}' does not match {expected} format"
         ))
     }
 }
