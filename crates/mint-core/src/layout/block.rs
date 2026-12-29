@@ -1,6 +1,7 @@
-use super::entry::LeafEntry;
+use super::entry::{LeafEntry, split_dimensions};
 use super::error::LayoutError;
 use super::header::Header;
+use super::record::{Instance, Types};
 use super::settings::MintConfig;
 use super::value::{DataValue, ValueSource};
 use std::borrow::Cow;
@@ -61,15 +62,20 @@ impl Config {
     }
 }
 
-impl<'de> Deserialize<'de> for Config {
+struct RawConfig<T> {
+    mint: MintConfig,
+    blocks: IndexMap<String, Block<T>>,
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for RawConfig<T> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        struct ConfigVisitor;
+        struct ConfigVisitor<T>(std::marker::PhantomData<T>);
 
-        impl<'de> Visitor<'de> for ConfigVisitor {
-            type Value = Config;
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ConfigVisitor<T> {
+            type Value = RawConfig<T>;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("a layout configuration table")
@@ -79,7 +85,8 @@ impl<'de> Deserialize<'de> for Config {
             where
                 M: MapAccess<'de>,
             {
-                let mut mint = None;
+                let mut mint: Option<MintConfig> = None;
+                // A type declaration can follow the blocks that use it.
                 let mut blocks = IndexMap::new();
 
                 while let Some(name) = map.next_key::<String>()? {
@@ -96,37 +103,83 @@ impl<'de> Deserialize<'de> for Config {
                 }
 
                 let mint = mint.ok_or_else(|| M::Error::missing_field("mint"))?;
-                let config = Config { mint, blocks };
-                if let Some(key) = config
-                    .mint
-                    .consts
-                    .keys()
-                    .filter(|key| config.header_const(key).is_some())
-                    .min()
-                {
-                    return Err(M::Error::custom(format!(
-                        "[mint.const] key '{key}' collides with auto-promoted block header const"
-                    )));
-                }
-                Ok(config)
+
+                Ok(RawConfig { mint, blocks })
             }
         }
 
-        deserializer.deserialize_map(ConfigVisitor)
+        deserializer.deserialize_map(ConfigVisitor(std::marker::PhantomData))
+    }
+}
+
+impl<T> RawConfig<T> {
+    fn resolve(self, parse: impl Fn(T, &Types) -> Result<Entry, String>) -> Result<Config, String> {
+        let mint = self.mint;
+        let mut blocks = IndexMap::with_capacity(self.blocks.len());
+        for (name, block) in self.blocks {
+            let data = parse(block.data, &mint.types)
+                .map_err(|err| format!("in block '{name}': {err}"))?;
+            blocks.insert(
+                name,
+                Block {
+                    header: block.header,
+                    data,
+                },
+            );
+        }
+        let config = Config { mint, blocks };
+        if let Some(key) = config
+            .mint
+            .consts
+            .keys()
+            .filter(|key| config.header_const(key).is_some())
+            .min()
+        {
+            return Err(format!(
+                "[mint.const] key '{key}' collides with auto-promoted block header const"
+            ));
+        }
+        Ok(config)
+    }
+}
+
+impl Config {
+    pub(super) fn parse(text: &str) -> Result<Self, String> {
+        toml::from_str::<RawConfig<toml::Spanned<toml::Value>>>(text)
+            .map_err(|e| e.to_string())?
+            .resolve(|data, types| {
+                let start = data.span().start;
+                Entry::parse(data.into_inner(), types).map_err(|err| {
+                    let before = &text[..start];
+                    let line = before.matches('\n').count() + 1;
+                    let last = before.rsplit_once('\n').map_or(before, |(_, tail)| tail);
+                    let column = last.chars().count() + 1;
+                    format!("at line {line}, column {column}: {err}")
+                })
+            })
+    }
+}
+
+impl<'de> Deserialize<'de> for Config {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        RawConfig::deserialize(deserializer)?
+            .resolve(Entry::parse)
+            .map_err(D::Error::custom)
     }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Block {
+pub struct Block<T = Entry> {
     pub header: Header,
-    pub data: Entry,
+    pub data: T,
 }
 
 #[derive(Debug)]
 pub enum Entry {
     Leaf(LeafEntry),
     Branch(IndexMap<String, Entry>),
+    Record(Instance),
 }
 
 impl<'de> Deserialize<'de> for Entry {
@@ -134,31 +187,56 @@ impl<'de> Deserialize<'de> for Entry {
     where
         D: Deserializer<'de>,
     {
-        let value = toml::Value::deserialize(deserializer)?;
+        Self::parse(toml::Value::deserialize(deserializer)?, &IndexMap::new())
+            .map_err(D::Error::custom)
+    }
+}
+
+impl Entry {
+    fn parse(value: toml::Value, types: &Types) -> Result<Self, String> {
+        let mut path = String::new();
+        Self::parse_at(value, types, &mut path).map_err(|e| {
+            if path.is_empty() {
+                e
+            } else {
+                format!("in data field '{path}': {e}")
+            }
+        })
+    }
+
+    // Restore the parent path on success. On failure keep the offending field and row.
+    fn parse_at(value: toml::Value, types: &Types, path: &mut String) -> Result<Self, String> {
         if let toml::Value::String(field_type) = value {
-            return field_type
-                .try_into()
-                .map(LeafEntry::input)
-                .map(Entry::Leaf)
-                .map_err(D::Error::custom);
+            let (base, size) = split_dimensions(&field_type)?;
+            if let Some(record) = types.get(base) {
+                return Instance::new(record, size, None, path).map(Entry::Record);
+            }
+            return field_type.try_into().map(LeafEntry::input).map(Entry::Leaf);
         }
         let toml::Value::Table(table) = value else {
-            return Err(D::Error::custom("expected a scalar type or field table"));
+            return Err("expected a type string or field table".into());
         };
-        if matches!(table.get("type"), Some(toml::Value::String(_))) {
+        if let Some(toml::Value::String(name)) = table.get("type") {
+            let (base, size) = split_dimensions(name)?;
+            if let Some(record) = types.get(base) {
+                return Instance::new(record, size, Some(table), path).map(Entry::Record);
+            }
             return toml::Value::Table(table)
                 .try_into()
                 .map(Entry::Leaf)
-                .map_err(D::Error::custom);
+                .map_err(|e| e.to_string());
         }
 
         let mut branch = IndexMap::with_capacity(table.len());
         for (name, value) in table {
-            super::validate_c_identifier(&name, super::IdentifierKind::Field)
-                .map_err(D::Error::custom)?;
-            let entry = value
-                .try_into()
-                .map_err(|error| D::Error::custom(format!("in data field '{name}': {error}")))?;
+            super::validate_c_identifier(&name, super::IdentifierKind::Field)?;
+            let parent = path.len();
+            if parent != 0 {
+                path.push('.');
+            }
+            path.push_str(&name);
+            let entry = Self::parse_at(value, types, path)?;
+            path.truncate(parent);
             branch.insert(name, entry);
         }
         Ok(Entry::Branch(branch))

@@ -1,6 +1,7 @@
 use serde_json::{Map, Number, Value};
 
 use super::conversions::AppliedValue;
+use super::path::{self, Segment};
 use crate::layout::error::LayoutError;
 
 #[derive(Debug, Default)]
@@ -22,7 +23,7 @@ impl ValueCollector {
     /// Records `value` under the field `path` segments when capture is enabled.
     pub(crate) fn record_value(
         &mut self,
-        path: &[&str],
+        path: &[Segment<'_>],
         value: impl FnOnce() -> Result<Value, LayoutError>,
     ) -> Result<(), LayoutError> {
         match &mut self.root {
@@ -81,7 +82,7 @@ pub(crate) fn i128_to_json(value: i128) -> Result<Value, LayoutError> {
 
 fn insert_value(
     root: &mut Map<String, Value>,
-    path: &[&str],
+    path: &[Segment<'_>],
     value: Value,
 ) -> Result<(), LayoutError> {
     if path.is_empty() {
@@ -90,18 +91,39 @@ fn insert_value(
         ));
     }
 
-    let key = path[0];
+    let Segment::Field(key) = path[0] else {
+        return Err(LayoutError::DataValueExportFailed(
+            "Expected a field name".into(),
+        ));
+    };
     if path.len() == 1 {
         if root.contains_key(key) {
             return Err(LayoutError::DataValueExportFailed(format!(
                 "Duplicate value path '{}'.",
-                path.join(".")
+                path::display(path)
             )));
         }
         root.insert(key.to_owned(), value);
         return Ok(());
     }
 
+    if let Segment::Index(index) = path[1] {
+        let entry = root
+            .entry(key.to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Value::Array(rows) = entry {
+            if index == rows.len() {
+                rows.push(Value::Object(Map::new()));
+            }
+            if let Some(Value::Object(row)) = rows.get_mut(index) {
+                return insert_value(row, &path[2..], value);
+            }
+        }
+        return Err(LayoutError::DataValueExportFailed(format!(
+            "Invalid array path '{}'",
+            path::display(path)
+        )));
+    }
     let entry = root
         .entry(key.to_owned())
         .or_insert_with(|| Value::Object(Map::new()));
@@ -110,7 +132,7 @@ fn insert_value(
         Value::Object(child) => insert_value(child, &path[1..], value),
         _ => Err(LayoutError::DataValueExportFailed(format!(
             "Path '{}' collides with existing value.",
-            path.join(".")
+            path::display(path)
         ))),
     }
 }

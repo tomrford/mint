@@ -5,6 +5,7 @@ use crate::layout::block::Config;
 pub use crate::layout::entry::LeafDimensions as Dimensions;
 use crate::layout::entry::bitmap_regions;
 use crate::layout::error::LayoutError;
+use crate::layout::path::{self, Segment};
 use crate::layout::resolved::{BoundLeafKind, LayoutNode, PlannedBlock, PlannedBranch};
 use crate::layout::scalar_type::ScalarType;
 use crate::layout::selection::{plan_layout, select_blocks};
@@ -25,7 +26,7 @@ pub struct BlockLayout<'a> {
 /// All storage measurements are in octets, including on word-addressed targets.
 #[derive(Debug)]
 pub struct Field<'a> {
-    /// Dotted path relative to the block. Empty for the root.
+    /// Path relative to the block, with zero-based indices such as `axes[1].gain`. Empty for the root.
     pub path: String,
     /// Offset from the beginning of the block.
     pub offset: usize,
@@ -36,7 +37,14 @@ pub struct Field<'a> {
 
 #[derive(Debug)]
 pub enum FieldKind<'a> {
+    /// One array field followed by the individual records and their members.
+    RecordArray {
+        type_name: &'a str,
+        len: usize,
+        stride: usize,
+    },
     Aggregate {
+        type_name: Option<&'a str>,
         tail_padding: usize,
     },
     Leaf {
@@ -51,6 +59,13 @@ pub enum FieldKind<'a> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Source<'a> {
+    /// A scalar drawn from `name[index]`. The default applies only if the whole column is missing.
+    Column {
+        name: &'a str,
+        index: usize,
+        len: usize,
+        default: Option<&'a InputValue>,
+    },
     Input {
         name: Cow<'a, str>,
         default: Option<&'a InputValue>,
@@ -94,7 +109,7 @@ pub fn layout<'a>(
 
 pub(crate) fn describe<'a>(name: &'a str, plan: &PlannedBlock<'a>) -> BlockLayout<'a> {
     let mut fields = Vec::new();
-    collect(&plan.root, &mut String::new(), &mut fields);
+    collect(&plan.root, &mut Vec::new(), &mut fields);
     BlockLayout {
         name,
         abi: plan.abi,
@@ -104,31 +119,80 @@ pub(crate) fn describe<'a>(name: &'a str, plan: &PlannedBlock<'a>) -> BlockLayou
     }
 }
 
-fn collect<'a>(branch: &PlannedBranch<'a>, path: &mut String, fields: &mut Vec<Field<'a>>) {
+fn collect<'a>(
+    branch: &PlannedBranch<'a>,
+    path: &mut Vec<Segment<'a>>,
+    fields: &mut Vec<Field<'a>>,
+) {
     let c = branch.coordinates;
     let end = branch.children.last().map_or(c.offset, |(_, child)| {
         let last = child.coordinates();
         last.offset + last.size
     });
     fields.push(Field {
-        path: path.clone(),
+        path: path::display(path),
         offset: c.offset,
         size: c.size,
         alignment: c.alignment,
         kind: FieldKind::Aggregate {
+            type_name: None,
             tail_padding: c.offset + c.size - end,
         },
     });
     let parent = path.len();
     for (name, node) in &branch.children {
-        if parent != 0 {
-            path.push('.');
-        }
-        path.push_str(name);
+        path.push(Segment::Field(name));
         match node {
+            LayoutNode::Record(r) => {
+                use crate::layout::record::Visit;
+                let Ok(()) = r.instance.record.visit(
+                    &r.instance.binding,
+                    r.coordinates.offset,
+                    path,
+                    &mut |parts, event| {
+                        let path = path::display(parts);
+                        fields.push(match event {
+                            Visit::Array(shape, offset, len) => Field {
+                                path,
+                                offset,
+                                size: shape.size,
+                                alignment: shape.element.alignment,
+                                kind: FieldKind::RecordArray {
+                                    type_name: &shape.element.name,
+                                    len,
+                                    stride: shape.element.size,
+                                },
+                            },
+                            Visit::Record(record, offset) => Field {
+                                path,
+                                offset,
+                                size: record.size,
+                                alignment: record.alignment,
+                                kind: FieldKind::Aggregate {
+                                    type_name: Some(&record.name),
+                                    tail_padding: record.tail_padding,
+                                },
+                            },
+                            Visit::Leaf(leaf) => Field {
+                                path,
+                                offset: leaf.coordinates.offset,
+                                size: leaf.coordinates.size,
+                                alignment: leaf.coordinates.alignment,
+                                kind: FieldKind::Leaf {
+                                    scalar_type: leaf.scalar_type,
+                                    scalar_abi: leaf.scalar_abi,
+                                    dimensions: leaf.dimensions,
+                                    source: source(&leaf.kind),
+                                },
+                            },
+                        });
+                        Ok::<_, std::convert::Infallible>(())
+                    },
+                );
+            }
             LayoutNode::Branch(child) => collect(child, path, fields),
             LayoutNode::Leaf(leaf) => fields.push(Field {
-                path: path.clone(),
+                path: path::display(path),
                 offset: leaf.coordinates.offset,
                 size: leaf.coordinates.size,
                 alignment: leaf.coordinates.alignment,
@@ -146,6 +210,12 @@ fn collect<'a>(branch: &PlannedBranch<'a>, path: &mut String, fields: &mut Vec<F
 
 fn source<'a>(kind: &BoundLeafKind<'a>) -> Source<'a> {
     match kind {
+        BoundLeafKind::Column(c) => Source::Column {
+            name: c.name,
+            index: c.index,
+            len: c.len,
+            default: c.default,
+        },
         BoundLeafKind::DataSource { name, default } => Source::Input {
             name: name.clone(),
             default: *default,

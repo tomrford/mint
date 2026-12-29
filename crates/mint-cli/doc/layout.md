@@ -95,7 +95,9 @@ Choose at most one of `value`, `const`, `bitmap`, `ref`, `checksum` or `fingerpr
 | `value` | Literal scalar, boolean, string or one-dimensional array |
 | `const` | Name of a const |
 | `name` | Data-source lookup key, matched exactly and case-sensitively |
+| `bind` | Per-member inputs for a [named record](#named-records) |
 | `default` | Fallback for the whole input, with the field's shape and conversion rules |
+| `bind_columns` | One named input array per scalar member of a [record array](#arrays-of-records) |
 | `bitmap` | Bit fields packed into one integer |
 | `ref` | Address of a field in the same block, or a literal address; an array makes a reflist |
 | `checksum` | Name of a `[mint.checksum.<name>]` configuration |
@@ -113,6 +115,78 @@ Mint 3 removes the `size` and `SIZE` keys. Change `type = "u16", size = 8` to `t
 - Binary fixed point: `qI.F` is signed with total width `1 + I + F`; `uqI.F` is unsigned with total width `I + F`. The width must be 8, 16, 32 or 64 bits and the field is stored, aligned and byte-ordered like the integer of that width. For example `q0.15` and `uq8.8` are 16-bit and `q15.16` is 32-bit.
 
 Booleans are stored in integer types as 1 or 0.
+
+### Named records
+
+Declare a shared C struct once under `[mint.types.<name>]`. Use a C identifier distinct from Mint's scalar types and the standard C typedefs in `<stdint.h>` and `<stddef.h>`. Member order determines storage. Members may be scalars, scalar arrays or other named records. Scalar and array members can declare defaults. Arrays also accept `exact_size`.
+
+```toml
+[mint.types.calibration_t]
+gain = { type = "f32", default = 1.0 }
+offset = "i16"
+
+[config.data]
+front = { type = "calibration_t", bind = { gain = "Front gain", offset = "Front offset" } }
+rear = { type = "calibration_t", bind = { gain = { name = "CTRL_R.K", default = 2.0 }, offset = { value = -1 } } }
+spare = "calibration_t"
+```
+
+Mint emits one `calibration_t` typedef. Without `bind`, Mint looks up `spare.gain` and `spare.offset`. With `bind`, supply every member exactly once, in any order. A string supplies the lookup name. A table can set `name`, replace the member's `default` or fix a `value` for that instance.
+
+A record can contain another record declared anywhere in the same file. Bind its members with a nested table. Each member occupies space inside its parent. Mint rejects recursive types and limits nesting to 64 named records.
+
+```toml
+[mint.types.axle_t]
+left = "calibration_t"
+right = "calibration_t"
+
+[config.data.axle]
+type = "axle_t"
+
+[config.data.axle.bind]
+left = { gain = "Left gain", offset = "Left offset" }
+right = { gain = "Right gain", offset = "Right offset" }
+```
+
+#### Arrays of records
+
+Use `bind` with one complete table per element when each value has its own input name.
+
+```toml
+[config.data]
+channels = { type = "calibration_t[2]", bind = [
+    { gain = "Front gain", offset = "Front offset" },
+    { gain = "Rear gain",  offset = "Rear offset" },
+] }
+```
+
+The record count is exact. Even `calibration_t[1]` takes one table inside `bind = [...]`. A nested record array uses an array of tables under its member name.
+
+For longer mappings, TOML's array of tables lets each row occupy a section. This example uses the `axle_t` type above.
+
+```toml
+[config.data.axles]
+type = "axle_t[2]"
+
+[[config.data.axles.bind]]
+left  = { gain = "Front left gain",  offset = "Front left offset" }
+right = { gain = "Front right gain", offset = "Front right offset" }
+
+[[config.data.axles.bind]]
+left  = { gain = "Rear left gain",  offset = "Rear left offset" }
+right = { gain = "Rear right gain", offset = "Rear right offset" }
+```
+
+For records with scalar members, use `bind_columns` instead when the source provides one array per member.
+
+```toml
+[config.data]
+channels = { type = "calibration_t[2]", bind_columns = { gain = "Gains", offset = "Offsets" } }
+```
+
+Mint pairs `Gains[i]` with `Offsets[i]` and stores the records consecutively, including each record's alignment padding. Each supplied array must have exactly two values here. If an entire input is missing, the member's default applies to every record.
+
+With no binding key, `channels = "calibration_t[2]"` reads flat keys such as `channels[0].gain`. Mint only reads columns when you specify `bind_columns`. References use the same zero-based paths with all three forms. The applied-values report contains an array of objects.
 
 ### Value conversion
 
@@ -237,6 +311,14 @@ config_schema = { fingerprint = "config", type = "u64" }
 - `<BLOCK>_START_ADDRESS` and `<BLOCK>_LENGTH`; `<BLOCK>_<PATH>_LEN` for one-dimensional arrays and `_ROWS` and `_COLS` for two-dimensional ones; `<BLOCK>_<PATH>_<NAME>_SHIFT` and `_MASK` for each bitmap sub-field with a `name`; `<BLOCK>_<PATH>_FINGERPRINT` with the expected value of each fingerprint field;
 - `_Static_assert` checks of every field offset and each block struct's size through `sizeof`, `offsetof` and `CHAR_BIT`, so compiling the header with the target compiler checks that it agrees with mint.
 
+Mint checks each named type's member offsets and size once, then checks where each instance sits in its parent.
+
+When two blocks in a layout share a type, generate one header for both if the same C source file uses them together. Separate headers each define the type, so including both causes a duplicate typedef error. Each type name in a combined header must refer to one shared declaration. Avoid type and field names that the included headers define as macros, such as `NULL` and `INT_MAX`.
+
+```sh
+mint header layout.toml#encoder layout.toml#drive -o controls.h
+```
+
 The C assertions check struct sizes and offsets. When firmware reads generated flash bytes through native C fields, the block's byte order must match the target. To read a block with a different byte order, decode its fields explicitly.
 
 Macro names are the block name and field path in upper snake case, so `flags` sub-field `EnableDebug` in block `config` becomes `CONFIG_FLAGS_ENABLE_DEBUG_SHIFT`.
@@ -255,5 +337,7 @@ Beyond [validation](#validation), header generation rejects block or macro names
 ## ABI fingerprints
 
 A fingerprint is a 64-bit value identifying a block's resolved ABI, so firmware can reject data built for a different struct shape. It covers byte order, address-unit width, aggregate shape, offsets, scalar storage sizes, alignments, array strides, scalar and fixed-point types, array dimensions, bitmap widths and ref topology: a path target contributes its address-unit offset, size, alignment and whether it is a branch or a leaf, while a literal target, and each unused reflist slot, contributes only an opaque marker. A fingerprint field contributes as an ordinary `u64`, not its target or value, so a block can store its own fingerprint and blocks can reference each other without cycles.
+
+A record array contributes its count, stride and element shape. A named record has the same fingerprint as an equivalent inline structure.
 
 The ABI name, block and field names, values, the choice between `name`, `value` and `const`, block addresses, `length` and the padding byte do not contribute. Changing any of those keeps the fingerprint; changing the struct shape changes it.

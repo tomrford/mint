@@ -2,7 +2,8 @@ use super::abi::{EncodedScalar, EndianBytes, Endianness, ScalarAbi};
 use super::checksum;
 use super::conversions::{clamp_bitfield_value, encode_scalar};
 use super::entry::{BitmapField, BitmapFieldSource, LeafDimensions, RefWidth, bitmap_regions};
-use super::error::{LayoutError, in_field_path};
+use super::error::LayoutError;
+use super::path::{self, Segment, at_path};
 use super::resolved::{
     BoundLeafKind, LayoutNode, PlannedBlock, PlannedBranch, PlannedLeaf, StringWidth,
     ValidatedLiteral, check_1d_length, check_matrix,
@@ -14,6 +15,7 @@ use crate::build::ConversionMode;
 use crate::data::DataSource;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 pub(crate) struct BuildOutput {
     pub(crate) bytestream: Vec<u8>,
@@ -25,6 +27,7 @@ struct EmitContext<'a, 'b> {
     endianness: Endianness,
     conversion: ConversionMode,
     data_source: Option<&'a dyn DataSource>,
+    columns: HashMap<String, Option<Vec<DataValue>>>,
     buffer: Vec<u8>,
     unused_capacity: usize,
     checksum_values: Vec<u32>,
@@ -50,6 +53,7 @@ pub(crate) fn emit_block(
         endianness: plan.abi.endianness(),
         conversion,
         data_source,
+        columns: HashMap::new(),
         buffer,
         unused_capacity: 0,
         checksum_values: Vec::new(),
@@ -68,22 +72,38 @@ impl EmitContext<'_, '_> {
     fn emit_branch<'a>(
         &mut self,
         branch: &PlannedBranch<'a>,
-        path: &mut Vec<&'a str>,
+        path: &mut Vec<Segment<'a>>,
     ) -> Result<(), LayoutError> {
         for &(name, ref node) in &branch.children {
-            path.push(name);
+            path.push(Segment::Field(name));
             match node {
+                LayoutNode::Record(r) => r.instance.record.visit(
+                    &r.instance.binding,
+                    r.coordinates.offset,
+                    path,
+                    &mut |path, event| {
+                        if let super::record::Visit::Leaf(leaf) = event {
+                            self.emit_leaf(&leaf, path)
+                                .map_err(|error| at_path(path, error))?;
+                        }
+                        Ok::<_, LayoutError>(())
+                    },
+                )?,
                 LayoutNode::Branch(sub) => self.emit_branch(sub, path)?,
                 LayoutNode::Leaf(leaf) => self
                     .emit_leaf(leaf, path)
-                    .map_err(|error| in_field_path(path, error))?,
+                    .map_err(|error| at_path(path, error))?,
             }
             path.pop();
         }
         Ok(())
     }
 
-    fn emit_leaf(&mut self, leaf: &PlannedLeaf<'_>, path: &[&str]) -> Result<(), LayoutError> {
+    fn emit_leaf(
+        &mut self,
+        leaf: &PlannedLeaf<'_>,
+        path: &[Segment<'_>],
+    ) -> Result<(), LayoutError> {
         let (prefix, rest) = self.buffer.split_at_mut(leaf.coordinates.offset);
         let mut writer = LeafWriter {
             slot: Slot::new(&mut rest[..leaf.coordinates.size], leaf.scalar_abi),
@@ -96,6 +116,15 @@ impl EmitContext<'_, '_> {
         };
 
         match &leaf.kind {
+            BoundLeafKind::Column(column) => {
+                let value = column_value(&mut self.columns, self.data_source, *column)?;
+                writer
+                    .emit_scalar(leaf.scalar_type, value)
+                    .map_err(|source| LayoutError::InInput {
+                        name: format!("{}[{}]", column.name, column.index),
+                        source: Box::new(source),
+                    })
+            }
             BoundLeafKind::DataSource { name, default } => {
                 writer.emit_data_source(name, *default, leaf.scalar_type, leaf.dimensions)
             }
@@ -155,6 +184,43 @@ impl EmitContext<'_, '_> {
     }
 }
 
+fn column_value<'a>(
+    columns: &'a mut HashMap<String, Option<Vec<DataValue>>>,
+    source: Option<&dyn DataSource>,
+    column: super::record::Column<'a>,
+) -> Result<&'a DataValue, LayoutError> {
+    let name = column.name;
+    let default = column.default;
+    // Data sources return owned arrays. Fetch each column only once per block build.
+    if !columns.contains_key(name) {
+        let values = match source.map(|source| source.retrieve_1d_array_or_string(name)) {
+            Some(Ok(ValueSource::Array(values))) => Some(values),
+            Some(Ok(_)) => {
+                return Err(LayoutError::DataValueExportFailed(format!(
+                    "column '{name}' must be an array"
+                )));
+            }
+            Some(Err(error)) if !error.is_missing() || default.is_none() => {
+                return Err(error.into());
+            }
+            _ => None,
+        };
+        columns.insert(name.to_owned(), values);
+    }
+    match (&columns[name], default) {
+        (Some(values), _) if values.len() == column.len => Ok(&values[column.index]),
+        (Some(values), _) => Err(LayoutError::DataValueExportFailed(format!(
+            "column '{name}' expects {} values, got {}",
+            column.len,
+            values.len()
+        ))),
+        (None, Some(InputValue::Scalar(value))) => Ok(value),
+        (None, _) => Err(LayoutError::MissingDataSheet(format!(
+            "missing column '{name}'"
+        ))),
+    }
+}
+
 struct LeafWriter<'a, 'b> {
     slot: Slot<'a>,
     endianness: Endianness,
@@ -162,7 +228,7 @@ struct LeafWriter<'a, 'b> {
     data_source: Option<&'b dyn DataSource>,
     value_sink: &'a mut ValueCollector,
     unused_capacity: &'a mut usize,
-    path: &'a [&'a str],
+    path: &'a [Segment<'a>],
 }
 
 impl LeafWriter<'_, '_> {
@@ -244,7 +310,7 @@ impl LeafWriter<'_, '_> {
             ))),
         }
         .map_err(|source| {
-            if name == self.path.join(".") {
+            if name == path::display(self.path) {
                 source
             } else {
                 LayoutError::InInput {

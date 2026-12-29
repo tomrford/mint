@@ -6,6 +6,7 @@ use super::entry::{
     BitmapField, EntrySource, FingerprintTarget, Input, RefTarget, RefWidth, ValidatedRef,
 };
 use super::error::{LayoutError, in_field_path};
+use super::record::{Instance, Kind, Shape};
 use super::scalar_type::{IntWidth, ScalarType};
 use super::settings::ChecksumConfig;
 use super::value::{DataValue, InputValue, ValueSource};
@@ -60,11 +61,19 @@ pub(crate) struct LayoutBranch<'a, K> {
     pub(crate) children: Vec<(&'a str, LayoutNode<'a, K>)>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct RecordUse<'a> {
+    pub coordinates: ResolvedCoordinates,
+    pub instance: &'a Instance,
+}
+
 pub(crate) enum LayoutNode<'a, K> {
+    Record(RecordUse<'a>),
     Branch(LayoutBranch<'a, K>),
     Leaf(LayoutLeaf<K>),
 }
 
+#[derive(Debug)]
 pub(crate) struct LayoutLeaf<K> {
     pub(crate) coordinates: ResolvedCoordinates,
     pub(crate) scalar_abi: ScalarAbi,
@@ -83,6 +92,7 @@ impl<'a, K> LayoutBranch<'a, K> {
         for (name, child) in self.children {
             path.push(name);
             let node = match child {
+                LayoutNode::Record(r) => LayoutNode::Record(r),
                 LayoutNode::Branch(sub) => LayoutNode::Branch(sub.try_map_leaves(path, map)?),
                 LayoutNode::Leaf(leaf) => LayoutNode::Leaf(LayoutLeaf {
                     coordinates: leaf.coordinates,
@@ -110,6 +120,7 @@ impl<'a, K> LayoutBranch<'a, K> {
         for &(name, ref child) in &self.children {
             path.push(name);
             let node = match child {
+                LayoutNode::Record(r) => LayoutNode::Record(*r),
                 LayoutNode::Branch(sub) => LayoutNode::Branch(sub.try_map_leaves_ref(path, map)?),
                 LayoutNode::Leaf(leaf) => LayoutNode::Leaf(LayoutLeaf {
                     coordinates: leaf.coordinates,
@@ -132,8 +143,17 @@ impl<'a, K> LayoutBranch<'a, K> {
 impl<K> LayoutNode<'_, K> {
     pub(crate) fn coordinates(&self) -> ResolvedCoordinates {
         match self {
+            Self::Record(r) => r.coordinates,
             Self::Branch(branch) => branch.coordinates,
             Self::Leaf(leaf) => leaf.coordinates,
+        }
+    }
+
+    fn coordinates_mut(&mut self) -> &mut ResolvedCoordinates {
+        match self {
+            Self::Record(r) => &mut r.coordinates,
+            Self::Branch(branch) => &mut branch.coordinates,
+            Self::Leaf(leaf) => &mut leaf.coordinates,
         }
     }
 
@@ -141,7 +161,7 @@ impl<K> LayoutNode<'_, K> {
         ResolvedTarget {
             coordinates: self.coordinates(),
             kind: match self {
-                Self::Branch(_) => TargetKind::Branch,
+                Self::Record(_) | Self::Branch(_) => TargetKind::Branch,
                 Self::Leaf(_) => TargetKind::Leaf,
             },
         }
@@ -156,6 +176,7 @@ pub(crate) type PlannedLeaf<'a> = LayoutLeaf<BoundLeafKind<'a, u64>>;
 
 pub(crate) struct ResolvedLayout<'a> {
     pub(crate) root: ResolvedBranch<'a>,
+    field_capacity: usize,
     abi: Abi,
 }
 
@@ -214,6 +235,7 @@ impl StringWidth {
     }
 }
 
+#[derive(Debug)]
 pub(crate) enum ValidatedLiteral<'a> {
     Scalar(Cow<'a, DataValue>),
     Array(Cow<'a, [DataValue]>),
@@ -224,6 +246,7 @@ pub(crate) enum ValidatedLiteral<'a> {
 }
 
 pub(crate) enum BoundLeafKind<'a, F = u64> {
+    Column(super::record::Column<'a>),
     DataSource {
         name: Cow<'a, str>,
         default: Option<&'a InputValue>,
@@ -300,16 +323,9 @@ impl<'a> ResolvedLayout<'a> {
             ));
         };
         let (mut root, facts) = collect_branch(entries, abi, &mut Vec::new())?;
-        let mut cursor = 0usize;
-        layout_branch(&mut root, &mut cursor)?;
+        root.make_absolute();
 
-        if cursor > MAX_RESOLVED_BLOCK_SIZE {
-            return Err(LayoutError::InvalidLayout(format!(
-                "resolved layout size ({cursor} octets) exceeds Mint's materialized block limit ({MAX_RESOLVED_BLOCK_SIZE} octets)"
-            )));
-        }
-
-        let mut nodes = HashMap::new();
+        let mut nodes = TargetIndex::default();
         if facts.has_path_refs {
             index_branch_targets(&root, &mut Vec::new(), &mut nodes);
         }
@@ -318,7 +334,11 @@ impl<'a> ResolvedLayout<'a> {
                 .map_err(|error| in_field_path(path, error))
         })?;
 
-        Ok(Self { root, abi })
+        Ok(Self {
+            root,
+            abi,
+            field_capacity: facts.field_capacity,
+        })
     }
 
     pub(crate) fn total_size(&self) -> usize {
@@ -369,13 +389,9 @@ impl<'a> ResolvedLayout<'a> {
         .map_err(LayoutError::InvalidLayout)?;
 
         let mut fingerprint_targets = Vec::new();
-        let mut field_capacity = 0;
         let root = self
             .root
             .try_map_leaves_ref(&mut Vec::new(), &mut |path, leaf| {
-                // Count only scalar storage. All other octets in the resolved
-                // structure are ABI padding, including any array stride gaps.
-                field_capacity += element_count(leaf.dimensions)? * leaf.scalar_abi.storage_size;
                 let kind = stage_leaf(leaf, name, block.header.start_address, config, path)
                     .map_err(|error| in_field_path(path, error))?;
                 if let BoundLeafKind::Fingerprint(target) = kind {
@@ -388,7 +404,7 @@ impl<'a> ResolvedLayout<'a> {
             layout_stats: LayoutStats {
                 allocated_size: block.header.length,
                 reserved_size: total_size as u32,
-                alignment_padding: (total_size - field_capacity) as u32,
+                alignment_padding: (total_size - self.field_capacity) as u32,
             },
             abi: self.abi,
             allocation,
@@ -447,8 +463,60 @@ struct ResolvedTarget {
 
 #[derive(Clone, Copy)]
 struct CollectFacts {
-    larger_than_one_octet: bool,
+    field_capacity: usize,
     has_path_refs: bool,
+}
+
+// Both named and inline structures place their members relative to the start
+// of the structure. Only inline branches need to be rebased onto the block.
+pub(super) struct AggregateLayout {
+    pub end: usize,
+    pub capacity: usize,
+    alignment: usize,
+}
+
+impl AggregateLayout {
+    pub fn new() -> Self {
+        Self {
+            end: 0,
+            capacity: 0,
+            alignment: 1,
+        }
+    }
+
+    pub fn place(
+        &mut self,
+        member: ResolvedCoordinates,
+        capacity: usize,
+    ) -> Result<usize, LayoutError> {
+        let offset = aligned_offset(self.end, member.alignment)?;
+        self.end = offset
+            .checked_add(member.size)
+            .ok_or_else(|| layout_size_error("aggregate size limit exceeded"))?;
+        self.alignment = self.alignment.max(member.alignment);
+        // Capacity excludes padding and cannot exceed the checked extent.
+        self.capacity += capacity;
+        Ok(offset)
+    }
+
+    pub fn finish(&self, abi: Abi) -> Result<ResolvedCoordinates, LayoutError> {
+        let alignment = if self.end > 1 {
+            self.alignment.max(abi.family().min_aggregate_alignment())
+        } else {
+            self.alignment
+        };
+        let size = aligned_offset(self.end, alignment)?;
+        if size > MAX_RESOLVED_BLOCK_SIZE {
+            return Err(layout_size_error(format!(
+                "resolved layout size ({size} octets) exceeds Mint's materialized block limit ({MAX_RESOLVED_BLOCK_SIZE} octets)"
+            )));
+        }
+        Ok(ResolvedCoordinates {
+            offset: 0,
+            size,
+            alignment,
+        })
+    }
 }
 
 type CollectedLeafKind<'a> = ResolvedLeafKind<'a, ValidatedRef<'a>>;
@@ -470,39 +538,50 @@ fn collect_branch<'a>(
     }
 
     let mut children = Vec::with_capacity(entries.len());
-    let mut alignment = 1usize;
-    let mut any_child_larger_than_one_octet = false;
+    let mut layout = AggregateLayout::new();
     let mut has_path_refs = false;
 
     for (name, child) in entries {
         path.push(name.as_str());
-        let (node, facts) = collect_entry(child, abi, path)?;
+        let (mut node, facts) = collect_entry(child, abi, path)?;
         path.pop();
-        alignment = alignment.max(node.coordinates().alignment);
-        any_child_larger_than_one_octet |= facts.larger_than_one_octet;
+        let coordinates = node.coordinates_mut();
+        coordinates.offset = layout.place(*coordinates, facts.field_capacity)?;
         has_path_refs |= facts.has_path_refs;
         children.push((name.as_str(), node));
     }
 
-    let larger_than_one_octet = children.len() > 1 || any_child_larger_than_one_octet;
-    if larger_than_one_octet {
-        alignment = alignment.max(abi.family().min_aggregate_alignment());
-    }
-
     Ok((
         LayoutBranch {
-            coordinates: ResolvedCoordinates {
-                offset: 0,
-                size: 0,
-                alignment,
-            },
+            coordinates: layout.finish(abi)?,
             children,
         },
         CollectFacts {
-            larger_than_one_octet,
+            field_capacity: layout.capacity,
             has_path_refs,
         },
     ))
+}
+
+pub(super) fn resolve_storage<K>(
+    storage: super::entry::Storage,
+    abi: Abi,
+    path: &[&str],
+    kind: K,
+) -> Result<LayoutLeaf<K>, LayoutError> {
+    let scalar_abi = abi.scalar(storage.scalar_type)?;
+    let dimensions = storage.validate_dimensions(path)?;
+    Ok(LayoutLeaf {
+        coordinates: ResolvedCoordinates {
+            offset: 0,
+            size: leaf_size(scalar_abi, dimensions)?,
+            alignment: scalar_abi.alignment,
+        },
+        scalar_abi,
+        scalar_type: storage.scalar_type,
+        dimensions,
+        kind,
+    })
 }
 
 fn collect_entry<'a>(
@@ -512,16 +591,14 @@ fn collect_entry<'a>(
 ) -> Result<(LayoutNode<'a, CollectedLeafKind<'a>>, CollectFacts), LayoutError> {
     match entry {
         Entry::Leaf(leaf) => {
-            let scalar_abi = abi.scalar(leaf.scalar_type)?;
-            let dimensions = leaf.validate_dimensions(path)?;
-            let size = leaf_size(scalar_abi, dimensions)?;
+            let storage = leaf.storage;
             let mut has_path_refs = false;
             let kind = match &leaf.source {
                 EntrySource::Input(input) => CollectedLeafKind::Input(input),
                 EntrySource::Value(value) => CollectedLeafKind::Value(value),
                 EntrySource::Const(key) => CollectedLeafKind::Const(key.as_str()),
                 EntrySource::Bitmap(fields) => {
-                    let (width, signed) = leaf.validate_bitmap_typed(fields)?;
+                    let (width, signed) = storage.validate_bitmap_typed(fields)?;
                     CollectedLeafKind::Bitmap {
                         width,
                         signed,
@@ -529,7 +606,7 @@ fn collect_entry<'a>(
                     }
                 }
                 EntrySource::Ref(source) => {
-                    let validated = leaf.validate_ref_typed(source)?;
+                    let validated = storage.validate_ref_typed(source)?;
                     has_path_refs = match &validated {
                         ValidatedRef::Scalar { target, .. } => matches!(target, RefTarget::Path(_)),
                         ValidatedRef::List { targets, .. } => {
@@ -539,29 +616,42 @@ fn collect_entry<'a>(
                     CollectedLeafKind::Ref(validated)
                 }
                 EntrySource::Checksum(key) => {
-                    leaf.validate_checksum_storage()?;
+                    storage.validate_checksum_storage()?;
                     CollectedLeafKind::Checksum(key.as_str())
                 }
                 EntrySource::Fingerprint(target) => {
-                    leaf.validate_fingerprint()?;
+                    storage.validate_fingerprint()?;
                     CollectedLeafKind::Fingerprint(target)
                 }
             };
+            let field = resolve_storage(storage, abi, path, kind)?;
+            let field_capacity = field.capacity()?;
             Ok((
-                LayoutNode::Leaf(LayoutLeaf {
-                    coordinates: ResolvedCoordinates {
-                        offset: 0,
-                        size,
-                        alignment: scalar_abi.alignment,
-                    },
-                    scalar_abi,
-                    scalar_type: leaf.scalar_type,
-                    dimensions,
-                    kind,
+                LayoutNode::Leaf(field),
+                CollectFacts {
+                    field_capacity,
+                    has_path_refs,
+                },
+            ))
+        }
+        Entry::Record(instance) => {
+            let record = &instance.record;
+            if record.element.abi != abi {
+                return Err(layout_size_error("record ABI differs from layout ABI"));
+            }
+            let coordinates = ResolvedCoordinates {
+                offset: 0,
+                size: record.size,
+                alignment: record.element.alignment,
+            };
+            Ok((
+                LayoutNode::Record(RecordUse {
+                    coordinates,
+                    instance,
                 }),
                 CollectFacts {
-                    larger_than_one_octet: size > 1,
-                    has_path_refs,
+                    field_capacity: record.capacity,
+                    has_path_refs: false,
                 },
             ))
         }
@@ -572,54 +662,105 @@ fn collect_entry<'a>(
     }
 }
 
-fn layout_branch<K>(
-    branch: &mut LayoutBranch<'_, K>,
-    cursor: &mut usize,
-) -> Result<(), LayoutError> {
-    *cursor = aligned_offset(*cursor, branch.coordinates.alignment)?;
-    let offset = *cursor;
-    branch.coordinates.offset = offset;
-    for (_, child) in &mut branch.children {
-        layout_node(child, cursor)?;
-    }
-    *cursor = aligned_offset(*cursor, branch.coordinates.alignment)?;
-    branch.coordinates.size = *cursor - offset;
-    Ok(())
-}
-
-fn layout_node<K>(node: &mut LayoutNode<'_, K>, cursor: &mut usize) -> Result<(), LayoutError> {
-    match node {
-        LayoutNode::Leaf(leaf) => {
-            *cursor = aligned_offset(*cursor, leaf.coordinates.alignment)?;
-            leaf.coordinates.offset = *cursor;
-            *cursor = cursor
-                .checked_add(leaf.coordinates.size)
-                .ok_or_else(|| layout_size_error("leaf byte count overflow"))?;
-            Ok(())
+impl<K> LayoutBranch<'_, K> {
+    fn make_absolute(&mut self) {
+        for (_, child) in &mut self.children {
+            child.coordinates_mut().offset += self.coordinates.offset;
+            if let LayoutNode::Branch(branch) = child {
+                branch.make_absolute();
+            }
         }
-        LayoutNode::Branch(branch) => layout_branch(branch, cursor),
     }
 }
 
 fn index_branch_targets<'a, K>(
     branch: &LayoutBranch<'a, K>,
     path: &mut Vec<&'a str>,
-    nodes: &mut HashMap<String, ResolvedTarget>,
+    nodes: &mut TargetIndex<'a>,
 ) {
     for (name, child) in &branch.children {
         path.push(name);
         if let LayoutNode::Branch(sub) = child {
             index_branch_targets(sub, path, nodes);
         }
-        nodes.insert(path.join("."), child.target());
+        if let LayoutNode::Record(r) = child {
+            nodes.records.insert(path.join("."), *r);
+        }
+        nodes.fields.insert(path.join("."), child.target());
         path.pop();
+    }
+}
+
+#[derive(Default)]
+struct TargetIndex<'a> {
+    fields: HashMap<String, ResolvedTarget>,
+    records: HashMap<String, RecordUse<'a>>,
+}
+
+impl TargetIndex<'_> {
+    fn get(&self, path: &str) -> Option<ResolvedTarget> {
+        if let Some(target) = self.fields.get(path) {
+            return Some(*target);
+        }
+        for (split, _) in path.match_indices(['.', '[']) {
+            if let Some(r) = self.records.get(&path[..split]) {
+                return record_target(&r.instance.record, r.coordinates.offset, &path[split..]);
+            }
+        }
+        None
+    }
+}
+
+// Resolve only the requested element. The index contains one entry per record declaration.
+fn record_target(shape: &Shape, mut base: usize, mut path: &str) -> Option<ResolvedTarget> {
+    if let Some(len) = shape.len
+        && !path.is_empty()
+    {
+        let (digits, rest) = path.strip_prefix('[')?.split_once(']')?;
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let index = digits.parse::<usize>().ok()?;
+        if index >= len {
+            return None;
+        }
+        base += index * shape.element.size;
+        path = rest;
+        if path.is_empty() {
+            return Some(ResolvedTarget {
+                kind: TargetKind::Branch,
+                coordinates: ResolvedCoordinates {
+                    offset: base,
+                    size: shape.element.size,
+                    alignment: shape.element.alignment,
+                },
+            });
+        }
+    }
+    let rest = path.strip_prefix('.')?;
+    let split = rest.find(['.', '[']).unwrap_or(rest.len());
+    let member = shape.element.members.get(&rest[..split])?;
+    let coordinates = member.kind.coordinates(base + member.offset);
+    match &member.kind {
+        Kind::Record(nested) if split < rest.len() => {
+            record_target(nested, coordinates.offset, &rest[split..])
+        }
+        Kind::Record(_) => Some(ResolvedTarget {
+            coordinates,
+            kind: TargetKind::Branch,
+        }),
+        Kind::Scalar(_) if split == rest.len() => Some(ResolvedTarget {
+            coordinates,
+            kind: TargetKind::Leaf,
+        }),
+        _ => None,
     }
 }
 
 fn resolve_ref<'a>(
     reference: ValidatedRef<'a>,
     abi: Abi,
-    nodes: &HashMap<String, ResolvedTarget>,
+    nodes: &TargetIndex<'_>,
 ) -> Result<ResolvedRef<'a>, LayoutError> {
     match reference {
         ValidatedRef::Scalar { width, target } => Ok(ResolvedRef::Scalar {
@@ -646,16 +787,16 @@ fn resolve_ref_target<'a>(
     target: &'a RefTarget,
     index: Option<usize>,
     abi: Abi,
-    nodes: &HashMap<String, ResolvedTarget>,
+    nodes: &TargetIndex<'_>,
 ) -> Result<ResolvedRefTarget<'a>, LayoutError> {
     match target {
         RefTarget::Address(address) => Ok(ResolvedRefTarget::Address(*address)),
         RefTarget::Path(path) => {
-            let resolved = nodes.get(path.as_str()).copied().ok_or_else(|| {
+            let resolved = nodes.get(path).ok_or_else(|| {
                 let location = index
                     .map(|index| format!(" at index {index}"))
                     .unwrap_or_default();
-                let mut available = nodes.keys().map(String::as_str).collect::<Vec<_>>();
+                let mut available = nodes.fields.keys().map(String::as_str).collect::<Vec<_>>();
                 available.sort_unstable();
                 layout_size_error(format!(
                     "ref target{location} '{path}' not found in block. Available fields: [{}]",
@@ -774,7 +915,7 @@ fn split_value(value: Cow<'_, ValueSource>) -> SplitValue<'_> {
     }
 }
 
-fn validate_default(
+pub(super) fn validate_default(
     value: &InputValue,
     scalar_type: ScalarType,
     dimensions: LeafDimensions,
@@ -808,7 +949,7 @@ fn validate_default(
     }
 }
 
-fn validate_literal<'a>(
+pub(super) fn validate_literal<'a>(
     scalar_type: ScalarType,
     dimensions: LeafDimensions,
     kind: &str,
@@ -894,6 +1035,7 @@ fn bind_leaf_fingerprint<'a>(
     fingerprints: &IndexMap<&'a str, u64>,
 ) -> Result<BoundLeafKind<'a, u64>, LayoutError> {
     Ok(match kind {
+        BoundLeafKind::Column(column) => BoundLeafKind::Column(column),
         BoundLeafKind::DataSource { name, default } => BoundLeafKind::DataSource { name, default },
         BoundLeafKind::Bitmap {
             width,
@@ -925,6 +1067,13 @@ fn bind_leaf_fingerprint<'a>(
             BoundLeafKind::Fingerprint(digest)
         }
     })
+}
+
+impl<K> LayoutLeaf<K> {
+    // Only stored scalars count towards field capacity. Stride gaps are ABI padding.
+    pub(super) fn capacity(&self) -> Result<usize, LayoutError> {
+        Ok(element_count(self.dimensions)? * self.scalar_abi.storage_size)
+    }
 }
 
 fn element_count(dimensions: LeafDimensions) -> Result<usize, LayoutError> {
