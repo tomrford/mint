@@ -2,6 +2,7 @@ use crate::error::MintError;
 use crate::layout::abi::Abi;
 use crate::layout::entry::bitmap_regions;
 use crate::layout::error::LayoutError;
+use crate::layout::record::{Kind, Record, Shape};
 use crate::layout::resolved::{
     BoundLeafKind, LayoutNode, LeafDimensions, PlannedBranch, PlannedLeaf,
 };
@@ -218,6 +219,7 @@ impl NameRegistry {
 
 struct HeaderEmitter {
     names: NameRegistry,
+    records_with_arrays: HashSet<String>,
     guard: String,
     macros: String,
     typedefs: String,
@@ -228,6 +230,7 @@ impl HeaderEmitter {
     fn new() -> Self {
         Self {
             names: NameRegistry::new(),
+            records_with_arrays: HashSet::new(),
             guard: String::from("MINT"),
             macros: String::new(),
             typedefs: String::new(),
@@ -247,6 +250,65 @@ impl HeaderEmitter {
             self.macros.push('\n');
         }
         let _ = writeln!(self.macros, "#define {name} {value}");
+        Ok(())
+    }
+
+    fn assert_offset(&mut self, ty: &str, label: &str, field: &str, offset: usize) {
+        let _ = writeln!(
+            self.assertions,
+            "_Static_assert(offsetof({ty}, {field}) * CHAR_BIT == {offset}u * 8u, \"Mint ABI offset mismatch for {label}.{field}\");"
+        );
+    }
+
+    fn emit_record(&mut self, record: &Record, layout: &Path) -> Result<(), LayoutError> {
+        let ty = &record.name;
+        if !self.names.register_type(ty, Some(layout))? {
+            return Ok(());
+        }
+
+        let mut fields = String::new();
+        let mut has_arrays = false;
+        for (name, member) in &record.members {
+            self.names.members.insert(name.to_owned());
+            self.assert_offset(ty, ty, name, member.offset);
+            let (c_type, dimensions, fixed) = match &member.kind {
+                Kind::Record(shape) => {
+                    self.emit_record(&shape.element, layout)?;
+                    has_arrays |= self.records_with_arrays.contains(&shape.element.name);
+                    (shape.element.name.as_str(), record_dimensions(shape), None)
+                }
+                Kind::Scalar(leaf) => (
+                    leaf.scalar_abi.c_type,
+                    leaf.dimensions,
+                    leaf.scalar_type.fixed_point(),
+                ),
+            };
+            let _ = write!(fields, "  {c_type} {name}");
+            has_arrays |= !matches!(dimensions, LeafDimensions::Scalar);
+            match dimensions {
+                LeafDimensions::Scalar => {}
+                LeafDimensions::OneD { len, .. } => {
+                    let _ = write!(fields, "[{len}]");
+                }
+                LeafDimensions::TwoD { rows, cols, .. } => {
+                    let _ = write!(fields, "[{rows}][{cols}]");
+                }
+            }
+            if let Some(fixed) = fixed {
+                let _ = writeln!(fields, "; /* {fixed} */");
+            } else {
+                fields.push_str(";\n");
+            }
+        }
+        if has_arrays {
+            self.records_with_arrays.insert(ty.clone());
+        }
+        let _ = writeln!(self.typedefs, "\ntypedef struct {{\n{fields}}} {ty};");
+        let _ = writeln!(
+            self.assertions,
+            "_Static_assert(sizeof({ty}) * CHAR_BIT == {}u * 8u, \"Mint ABI size mismatch for {ty}\");",
+            record.size
+        );
         Ok(())
     }
 
@@ -327,6 +389,15 @@ impl HeaderEmitter {
     }
 }
 
+fn record_dimensions(shape: &Shape) -> LeafDimensions {
+    shape
+        .len
+        .map_or(LeafDimensions::Scalar, |len| LeafDimensions::OneD {
+            len,
+            strict: true,
+        })
+}
+
 struct BlockEmitter<'a, 'b> {
     header: &'b mut HeaderEmitter,
     layout: &'a Path,
@@ -348,17 +419,24 @@ impl BlockEmitter<'_, '_> {
         let parent_macro_len = self.macro_path.len();
 
         for &(name, ref node) in &branch.children {
-            self.begin_field(name, node.coordinates().offset)?;
+            self.header.names.members.insert(name.to_owned());
+            self.push_field(name)?;
+            self.header.assert_offset(
+                self.typedef_name,
+                self.block_name,
+                &self.field_path,
+                node.coordinates().offset,
+            );
             match node {
                 LayoutNode::Record(r) => {
-                    self.emit_shape(
-                        &r.instance.record,
-                        r.coordinates.offset,
-                        name,
-                        &indent,
-                        out,
-                        false,
-                    )?;
+                    let shape = &r.instance.record;
+                    self.header.emit_record(&shape.element, self.layout)?;
+                    let _ = write!(out, "{indent}{} {name}", shape.element.name);
+                    if shape.len.is_some() {
+                        let _ = write!(out, "[{}_LEN]", self.macro_path);
+                    }
+                    out.push_str(";\n");
+                    self.emit_record_dimensions(shape)?;
                 }
                 LayoutNode::Branch(sub) => {
                     let _ = writeln!(out, "{indent}struct {{");
@@ -377,9 +455,7 @@ impl BlockEmitter<'_, '_> {
         Ok(())
     }
 
-    fn begin_field(&mut self, name: &str, offset: usize) -> Result<(), LayoutError> {
-        self.header.names.members.insert(name.to_owned());
-
+    fn push_field(&mut self, name: &str) -> Result<(), LayoutError> {
         if !self.field_path.is_empty() {
             self.field_path.push('.');
         }
@@ -388,88 +464,25 @@ impl BlockEmitter<'_, '_> {
         let segment = to_upper_snake(name, "field name")?;
         self.macro_path.push('_');
         self.macro_path.push_str(&segment);
-
-        let _ = writeln!(
-            self.header.assertions,
-            "_Static_assert(offsetof({}, {}) * CHAR_BIT == {offset}u * 8u, \"Mint ABI offset mismatch for {}.{}\");",
-            self.typedef_name, self.field_path, self.block_name, self.field_path
-        );
-
         Ok(())
     }
 
-    fn emit_shape(
-        &mut self,
-        shape: &crate::layout::record::Shape,
-        offset: usize,
-        name: &str,
-        indent: &str,
-        out: &mut String,
-        nested: bool,
-    ) -> Result<(), LayoutError> {
-        let _ = write!(out, "{indent}{} {name}", shape.element.name);
-        if let Some(len) = shape.len {
-            self.emit_dimensions(LeafDimensions::OneD { len, strict: true })?;
-            if nested {
-                let _ = write!(out, "[{len}]");
-            } else {
-                let _ = write!(out, "[{}_LEN]", self.macro_path);
-            }
-            self.field_path.push_str("[0]");
+    // Dimension macros belong to each block path, even when the typedef is shared.
+    fn emit_record_dimensions(&mut self, shape: &Shape) -> Result<(), LayoutError> {
+        self.emit_dimensions(record_dimensions(shape))?;
+        let record = &shape.element;
+        if !self.header.records_with_arrays.contains(&record.name) {
+            return Ok(());
         }
-        out.push_str(";\n");
-        self.emit_record(&shape.element, offset)
-    }
-
-    fn emit_record(
-        &mut self,
-        record: &crate::layout::record::Record,
-        base: usize,
-    ) -> Result<(), LayoutError> {
-        use crate::layout::record::Kind;
-        let ty = &record.name;
-        let first = self.header.names.register_type(ty, Some(self.layout))?;
-        let mut fields = String::new();
         for (name, member) in &record.members {
             let paths = (self.field_path.len(), self.macro_path.len());
-            let offset = base + member.offset;
-            self.begin_field(name, offset)?;
+            self.push_field(name)?;
             match &member.kind {
-                Kind::Record(nested) => {
-                    self.emit_shape(nested, offset, name, "  ", &mut fields, true)?;
-                }
-                Kind::Scalar(leaf) => {
-                    self.emit_dimensions(leaf.dimensions)?;
-                    let _ = write!(fields, "  {} {name}", leaf.scalar_abi.c_type);
-                    match leaf.dimensions {
-                        LeafDimensions::Scalar => {}
-                        LeafDimensions::OneD { len, .. } => {
-                            let _ = write!(fields, "[{len}]");
-                        }
-                        LeafDimensions::TwoD { rows, cols, .. } => {
-                            let _ = write!(fields, "[{rows}][{cols}]");
-                        }
-                    }
-                    if let Some(fixed) = leaf.scalar_type.fixed_point() {
-                        let _ = writeln!(fields, "; /* {fixed} */");
-                    } else {
-                        fields.push_str(";\n");
-                    }
-                }
+                Kind::Record(nested) => self.emit_record_dimensions(nested)?,
+                Kind::Scalar(leaf) => self.emit_dimensions(leaf.dimensions)?,
             }
             self.field_path.truncate(paths.0);
             self.macro_path.truncate(paths.1);
-        }
-        if first {
-            let _ = writeln!(
-                self.header.typedefs,
-                "\ntypedef struct {{\n{fields}}} {ty};"
-            );
-            let _ = writeln!(
-                self.header.assertions,
-                "_Static_assert(sizeof({ty}) * CHAR_BIT == {}u * 8u, \"Mint ABI size mismatch for {ty}\");",
-                record.size
-            );
         }
         Ok(())
     }

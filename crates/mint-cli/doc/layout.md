@@ -118,7 +118,7 @@ Booleans are stored in integer types as 1 or 0.
 
 ### Named records
 
-Declare a shared C struct once under `[mint.types.<name>]`. Member order determines storage. Members may be scalars, scalar arrays or other named records. Scalar and array members can declare defaults. Arrays also accept `exact_size`.
+Declare a shared C struct once under `[mint.types.<name>]`. Use a C identifier distinct from Mint's scalar types and the standard C typedefs in `<stdint.h>` and `<stddef.h>`. Member order determines storage. Members may be scalars, scalar arrays or other named records. Scalar and array members can declare defaults. Arrays also accept `exact_size`.
 
 ```toml
 [mint.types.calibration_t]
@@ -186,7 +186,7 @@ channels = { type = "calibration_t[2]", bind_columns = { gain = "Gains", offset 
 
 Mint pairs `Gains[i]` with `Offsets[i]` and stores the records consecutively, including each record's alignment padding. Each supplied array must have exactly two values here. If an entire input is missing, the member's default applies to every record.
 
-With no binding key, `channels = "calibration_t[2]"` reads flat keys such as `channels[0].gain`. References use the same zero-based paths with all three forms. The applied-values report contains an array of objects.
+With no binding key, `channels = "calibration_t[2]"` reads flat keys such as `channels[0].gain`. Mint only reads columns when you specify `bind_columns`. References use the same zero-based paths with all three forms. The applied-values report contains an array of objects.
 
 ### Value conversion
 
@@ -310,6 +310,14 @@ config_schema = { fingerprint = "config", type = "u64" }
 - a `<block>_t` typedef per block, with dotted paths as inline nested structs. Integer and float fields use `<stdint.h>` types; fixed-point fields use the integer type of their width with the mint type in a comment. Bitmap, checksum, ref and fingerprint fields are integers; refs are address values, not C pointers;
 - `<BLOCK>_START_ADDRESS` and `<BLOCK>_LENGTH`; `<BLOCK>_<PATH>_LEN` for one-dimensional arrays and `_ROWS` and `_COLS` for two-dimensional ones; `<BLOCK>_<PATH>_<NAME>_SHIFT` and `_MASK` for each bitmap sub-field with a `name`; `<BLOCK>_<PATH>_FINGERPRINT` with the expected value of each fingerprint field;
 - `_Static_assert` checks of every field offset and each block struct's size through `sizeof`, `offsetof` and `CHAR_BIT`, so compiling the header with the target compiler checks that it agrees with mint.
+
+Mint checks each named type's member offsets and size once, then checks where each instance sits in its parent.
+
+When two blocks in a layout share a type, generate one header for both if the same C source file uses them together. Separate headers each define the type, so including both causes a duplicate typedef error.
+
+```sh
+mint header layout.toml#encoder layout.toml#drive -o controls.h
+```
 
 The C assertions check struct sizes and offsets. When firmware reads generated flash bytes through native C fields, the block's byte order must match the target. To read a block with a different byte order, decode its fields explicitly.
 

@@ -62,7 +62,15 @@ ptr = { type = "u32", ref = "rear.offset" }
     assert_eq!(header.matches("} calibration_t;").count(), 1);
     assert!(header.contains("calibration_t front;"));
     assert!(header.contains("calibration_t rear;"));
-    assert!(header.contains("offsetof(config_t, rear.offset)"));
+    assert!(header.contains("offsetof(config_t, rear) * CHAR_BIT == 12u * 8u"));
+    assert_eq!(
+        header
+            .matches("offsetof(calibration_t, offset) * CHAR_BIT == 4u * 8u")
+            .count(),
+        1
+    );
+    assert!(!header.contains("offsetof(config_t, rear."));
+    assert!(header.contains("#define CONFIG_FRONT_LIMITS_LEN 2u"));
     assert!(header.contains("#define CONFIG_REAR_LIMITS_LEN 2u"));
     let source = JsonDataSource::from_str(
         r#"{"Default":{"Front offset":5,"Front limits":[1,2]}}"#,
@@ -77,6 +85,14 @@ ptr = { type = "u32", ref = "rear.offset" }
             16, 128, 0, 0,
         ]
     );
+}
+
+#[test]
+fn record_names_cannot_redefine_standard_header_types() {
+    for name in ["int_fast16_t", "uint_least32_t", "uintmax_t", "max_align_t"] {
+        let err = layout::parse_toml_layout(&LAYOUT.replace("calibration_t", name)).unwrap_err();
+        assert!(err.to_string().contains(name), "{err}");
+    }
 }
 
 #[test]
@@ -125,6 +141,8 @@ enabled = { value = 1 }
     let plan = PreparedBuild::new(&layouts, &[BlockSelector::all("axis")]).unwrap();
     let header = plan.header().unwrap();
     assert!(header.find("} pi_t;").unwrap() < header.find("} axis_t;").unwrap());
+    assert!(header.contains("offsetof(axis_t, speed) * CHAR_BIT == 12u * 8u"));
+    assert_eq!(header.matches("offsetof(pi_t, ki)").count(), 1);
     let source = JsonDataSource::from_str(
         r#"{"Default":{"Speed P":2,"Current P":1}}"#,
         &["Default".into()],

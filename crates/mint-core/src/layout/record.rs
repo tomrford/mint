@@ -12,22 +12,27 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 fn validate_type_name(name: &str) -> Result<(), String> {
-    const C_TYPES: &[&str] = &[
-        "int8_t",
-        "int16_t",
-        "int32_t",
-        "int64_t",
-        "uint8_t",
-        "uint16_t",
-        "uint32_t",
-        "uint64_t",
-        "size_t",
-        "ptrdiff_t",
-        "intptr_t",
-        "uintptr_t",
-    ];
     validate_c_identifier(name, IdentifierKind::Type)?;
-    if name.parse::<ScalarType>().is_ok() || C_TYPES.contains(&name) {
+    // C11 typedefs supplied by Mint's default <stddef.h> and <stdint.h>.
+    let stddef = matches!(name, "size_t" | "ptrdiff_t" | "wchar_t" | "max_align_t");
+    let stdint = matches!(
+        name.strip_prefix('u').unwrap_or(name),
+        "int8_t"
+            | "int16_t"
+            | "int32_t"
+            | "int64_t"
+            | "int_fast8_t"
+            | "int_fast16_t"
+            | "int_fast32_t"
+            | "int_fast64_t"
+            | "int_least8_t"
+            | "int_least16_t"
+            | "int_least32_t"
+            | "int_least64_t"
+            | "intptr_t"
+            | "intmax_t"
+    );
+    if name.parse::<ScalarType>().is_ok() || stddef || stdint {
         return Err(format!("type name '{name}' conflicts with a built-in type"));
     }
     Ok(())
