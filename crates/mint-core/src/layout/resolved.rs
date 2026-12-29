@@ -149,6 +149,14 @@ impl<K> LayoutNode<'_, K> {
         }
     }
 
+    fn coordinates_mut(&mut self) -> &mut ResolvedCoordinates {
+        match self {
+            Self::Record(r) => &mut r.coordinates,
+            Self::Branch(branch) => &mut branch.coordinates,
+            Self::Leaf(leaf) => &mut leaf.coordinates,
+        }
+    }
+
     fn target(&self) -> ResolvedTarget {
         ResolvedTarget {
             coordinates: self.coordinates(),
@@ -315,14 +323,7 @@ impl<'a> ResolvedLayout<'a> {
             ));
         };
         let (mut root, facts) = collect_branch(entries, abi, &mut Vec::new())?;
-        let mut cursor = 0usize;
-        layout_branch(&mut root, &mut cursor)?;
-
-        if cursor > MAX_RESOLVED_BLOCK_SIZE {
-            return Err(LayoutError::InvalidLayout(format!(
-                "resolved layout size ({cursor} octets) exceeds Mint's materialized block limit ({MAX_RESOLVED_BLOCK_SIZE} octets)"
-            )));
-        }
+        root.make_absolute();
 
         let mut nodes = TargetIndex::default();
         if facts.has_path_refs {
@@ -463,8 +464,59 @@ struct ResolvedTarget {
 #[derive(Clone, Copy)]
 struct CollectFacts {
     field_capacity: usize,
-    larger_than_one_octet: bool,
     has_path_refs: bool,
+}
+
+// Both named and inline structures place their members relative to the start
+// of the structure. Only inline branches need to be rebased onto the block.
+pub(super) struct AggregateLayout {
+    pub end: usize,
+    pub capacity: usize,
+    alignment: usize,
+}
+
+impl AggregateLayout {
+    pub fn new() -> Self {
+        Self {
+            end: 0,
+            capacity: 0,
+            alignment: 1,
+        }
+    }
+
+    pub fn place(
+        &mut self,
+        member: ResolvedCoordinates,
+        capacity: usize,
+    ) -> Result<usize, LayoutError> {
+        let offset = aligned_offset(self.end, member.alignment)?;
+        self.end = offset
+            .checked_add(member.size)
+            .ok_or_else(|| layout_size_error("aggregate size limit exceeded"))?;
+        self.alignment = self.alignment.max(member.alignment);
+        // Capacity excludes padding and cannot exceed the checked extent.
+        self.capacity += capacity;
+        Ok(offset)
+    }
+
+    pub fn finish(&self, abi: Abi) -> Result<ResolvedCoordinates, LayoutError> {
+        let alignment = if self.end > 1 {
+            self.alignment.max(abi.family().min_aggregate_alignment())
+        } else {
+            self.alignment
+        };
+        let size = aligned_offset(self.end, alignment)?;
+        if size > MAX_RESOLVED_BLOCK_SIZE {
+            return Err(layout_size_error(format!(
+                "resolved layout size ({size} octets) exceeds Mint's materialized block limit ({MAX_RESOLVED_BLOCK_SIZE} octets)"
+            )));
+        }
+        Ok(ResolvedCoordinates {
+            offset: 0,
+            size,
+            alignment,
+        })
+    }
 }
 
 type CollectedLeafKind<'a> = ResolvedLeafKind<'a, ValidatedRef<'a>>;
@@ -486,41 +538,26 @@ fn collect_branch<'a>(
     }
 
     let mut children = Vec::with_capacity(entries.len());
-    let mut alignment = 1usize;
-    let mut field_capacity = 0usize;
-    let mut any_child_larger_than_one_octet = false;
+    let mut layout = AggregateLayout::new();
     let mut has_path_refs = false;
 
     for (name, child) in entries {
         path.push(name.as_str());
-        let (node, facts) = collect_entry(child, abi, path)?;
+        let (mut node, facts) = collect_entry(child, abi, path)?;
         path.pop();
-        field_capacity = field_capacity
-            .checked_add(facts.field_capacity)
-            .ok_or_else(|| layout_size_error("field capacity overflow"))?;
-        alignment = alignment.max(node.coordinates().alignment);
-        any_child_larger_than_one_octet |= facts.larger_than_one_octet;
+        let coordinates = node.coordinates_mut();
+        coordinates.offset = layout.place(*coordinates, facts.field_capacity)?;
         has_path_refs |= facts.has_path_refs;
         children.push((name.as_str(), node));
     }
 
-    let larger_than_one_octet = children.len() > 1 || any_child_larger_than_one_octet;
-    if larger_than_one_octet {
-        alignment = alignment.max(abi.family().min_aggregate_alignment());
-    }
-
     Ok((
         LayoutBranch {
-            coordinates: ResolvedCoordinates {
-                offset: 0,
-                size: 0,
-                alignment,
-            },
+            coordinates: layout.finish(abi)?,
             children,
         },
         CollectFacts {
-            field_capacity,
-            larger_than_one_octet,
+            field_capacity: layout.capacity,
             has_path_refs,
         },
     ))
@@ -588,13 +625,11 @@ fn collect_entry<'a>(
                 }
             };
             let field = resolve_storage(storage, abi, path, kind)?;
-            let size = field.coordinates.size;
             let field_capacity = field.capacity()?;
             Ok((
                 LayoutNode::Leaf(field),
                 CollectFacts {
                     field_capacity,
-                    larger_than_one_octet: size > 1,
                     has_path_refs,
                 },
             ))
@@ -616,7 +651,6 @@ fn collect_entry<'a>(
                 }),
                 CollectFacts {
                     field_capacity: record.capacity,
-                    larger_than_one_octet: record.size > 1,
                     has_path_refs: false,
                 },
             ))
@@ -628,33 +662,15 @@ fn collect_entry<'a>(
     }
 }
 
-fn layout_branch<K>(
-    branch: &mut LayoutBranch<'_, K>,
-    cursor: &mut usize,
-) -> Result<(), LayoutError> {
-    *cursor = aligned_offset(*cursor, branch.coordinates.alignment)?;
-    let offset = *cursor;
-    branch.coordinates.offset = offset;
-    for (_, child) in &mut branch.children {
-        layout_node(child, cursor)?;
+impl<K> LayoutBranch<'_, K> {
+    fn make_absolute(&mut self) {
+        for (_, child) in &mut self.children {
+            child.coordinates_mut().offset += self.coordinates.offset;
+            if let LayoutNode::Branch(branch) = child {
+                branch.make_absolute();
+            }
+        }
     }
-    *cursor = aligned_offset(*cursor, branch.coordinates.alignment)?;
-    branch.coordinates.size = *cursor - offset;
-    Ok(())
-}
-
-fn layout_node<K>(node: &mut LayoutNode<'_, K>, cursor: &mut usize) -> Result<(), LayoutError> {
-    let coordinates = match node {
-        LayoutNode::Record(r) => &mut r.coordinates,
-        LayoutNode::Leaf(leaf) => &mut leaf.coordinates,
-        LayoutNode::Branch(branch) => return layout_branch(branch, cursor),
-    };
-    *cursor = aligned_offset(*cursor, coordinates.alignment)?;
-    coordinates.offset = *cursor;
-    *cursor = cursor
-        .checked_add(coordinates.size)
-        .ok_or_else(|| layout_size_error("leaf byte count overflow"))?;
-    Ok(())
 }
 
 fn index_branch_targets<'a, K>(
@@ -1079,7 +1095,7 @@ fn leaf_size(scalar_abi: ScalarAbi, dimensions: LeafDimensions) -> Result<usize,
         .ok_or_else(|| layout_size_error("array byte count overflow"))
 }
 
-pub(super) fn aligned_offset(offset: usize, alignment: usize) -> Result<usize, LayoutError> {
+fn aligned_offset(offset: usize, alignment: usize) -> Result<usize, LayoutError> {
     let remainder = offset % alignment;
     if remainder == 0 {
         return Ok(offset);

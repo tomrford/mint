@@ -122,9 +122,7 @@ fn resolve_type(
     }
     stack.push(name.to_owned());
     let mut members = IndexMap::with_capacity(fields.len());
-    let mut cursor = 0;
-    let mut alignment = 1;
-    let mut capacity = 0;
+    let mut layout = resolved::AggregateLayout::new();
     let mut depth = 1;
     for (key, value) in fields {
         validate_c_identifier(&key, IdentifierKind::Field)?;
@@ -170,32 +168,26 @@ fn resolve_type(
             }
             Kind::Scalar(field)
         };
-        let coords = kind.coordinates(0);
-        alignment = alignment.max(coords.alignment);
-        let offset =
-            resolved::aligned_offset(cursor, coords.alignment).map_err(|e| e.to_string())?;
-        cursor = offset
-            .checked_add(coords.size)
-            .filter(|n| *n <= super::MAX_RESOLVED_BLOCK_SIZE)
-            .ok_or_else(|| format!("record '{name}' exceeds the block size limit"))?;
-        capacity += match &kind {
+        let capacity = match &kind {
             Kind::Scalar(field) => field.capacity().map_err(|e| e.to_string())?,
             Kind::Record(shape) => shape.capacity,
         };
+        let offset = layout
+            .place(kind.coordinates(0), capacity)
+            .map_err(|e| format!("record '{name}': {e}"))?;
         members.insert(key, Member { offset, kind });
     }
-    if cursor > 1 {
-        alignment = alignment.max(abi.family().min_aggregate_alignment());
-    }
-    let size = resolved::aligned_offset(cursor, alignment).map_err(|e| e.to_string())?;
+    let coords = layout
+        .finish(abi)
+        .map_err(|e| format!("record '{name}': {e}"))?;
     let record = Arc::new(Record {
         name: name.to_owned(),
         abi,
         members,
-        size,
-        alignment,
-        capacity,
-        tail_padding: size - cursor,
+        size: coords.size,
+        alignment: coords.alignment,
+        capacity: layout.capacity,
+        tail_padding: coords.size - layout.end,
         depth,
     });
     stack.pop();
