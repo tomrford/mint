@@ -3,37 +3,16 @@ use mint_core::ConversionMode;
 #[path = "common/mod.rs"]
 mod common;
 
-fn bitmap_layout(data_content: &str) -> String {
-    format!(
-        r#"
-[mint]
-abi = "generic-le"
-
-[block.header]
-start_address = 0x80000
-length = 0x100
-padding = 0x00
-
-[block.data]
-{data_content}
-"#
-    )
-}
-
 fn build_bitmap(
-    name: &str,
     data_content: &str,
     conversion: ConversionMode,
 ) -> Result<Vec<u8>, mint_core::error::MintError> {
-    let layout = bitmap_layout(data_content);
-    let path = common::write_layout_file(name, &layout);
-    common::build_block(path, "block", conversion, None)
+    common::build_block(&common::numeric_layout(data_content), conversion, None)
 }
 
 #[test]
 fn bitmap_storage_packs_literal_signed_and_high_bit_values() {
     let bytes = build_bitmap(
-        "bitmap-storage",
         r#"u8_fields = { type = "u8", bitmap = [
     { bits = 1, value = 1 },
     { bits = 2, value = 3 },
@@ -79,11 +58,11 @@ fn bitmap_out_of_range_value_saturates_or_errors_by_strictness() {
     { bits = 5, value = 0 },
 ] }"#;
 
-    let bytes = build_bitmap("bitmap-saturation", data_content, ConversionMode::Lenient)
+    let bytes = build_bitmap(data_content, ConversionMode::Lenient)
         .expect("lenient bitmap value should saturate");
     assert_eq!(bytes[0], 7);
 
-    let error = build_bitmap("bitmap-strict", data_content, ConversionMode::Strict)
+    let error = build_bitmap(data_content, ConversionMode::Strict)
         .expect_err("strict bitmap value should be rejected");
     let chain = common::error_chain(&error);
     assert!(
@@ -138,7 +117,7 @@ fn bitmap_validation_rejects_invalid_shapes() {
     ];
 
     for (name, data_content, expected) in cases {
-        let error = build_bitmap(name, data_content, ConversionMode::Lenient)
+        let error = build_bitmap(data_content, ConversionMode::Lenient)
             .expect_err("invalid bitmap shape should be rejected");
         let chain = common::error_chain(&error);
         assert!(
@@ -155,7 +134,7 @@ fn capture_preserves_each_bitmap_subfield_when_names_collide() {
     use mint_core::inspect::{FieldKind, Source};
     use serde_json::json;
 
-    let layout = bitmap_layout(
+    let layout = common::numeric_layout(
         r#"flags = { type = "u16", bitmap = [
     { bits = 2, value = 1 },
     { bits = 2, name = "reserved_0_2" },
@@ -165,8 +144,7 @@ fn capture_preserves_each_bitmap_subfield_when_names_collide() {
     { bits = 6, value = 0 },
 ] }"#,
     );
-    let path = common::write_layout_file("bitmap-report", &layout);
-    let config = mint_core::Layout::load(&path).unwrap();
+    let config = mint_core::Layout::parse("bitmap.toml", &layout).unwrap();
     let plan = config.prepare(Some("block")).unwrap();
     let report = plan.inspect().next().unwrap();
     let flags = report.fields.iter().find(|f| f.path == "flags").unwrap();
@@ -201,7 +179,7 @@ fn capture_preserves_each_bitmap_subfield_when_names_collide() {
 
     assert_eq!(artifact.ranges[0].bytestream, [0x99, 0x01]);
     assert_eq!(
-        artifact.used_values.unwrap()[&path]["block"]["flags"],
+        artifact.used_values.unwrap()["bitmap.toml"]["block"]["flags"],
         json!({
             "reserved_0_2": 1, "bits_2_2": 2, "mode": 1, "bits_8_2": 2, "bits_8_2_": 1,
             "reserved_10_6": 0

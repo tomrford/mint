@@ -19,28 +19,21 @@ padding = 0xFF
 "#
     )
 }
+
 fn ref_layout(start_address: u32, data_content: &str) -> String {
     layout(start_address, "generic-le", data_content)
 }
 
-fn ref_layout_with_abi(start_address: u32, abi: &str, data_content: &str) -> String {
-    layout(start_address, abi, data_content)
+fn build(layout: &str) -> Vec<u8> {
+    common::build_block(layout, ConversionMode::Checked, None).expect("build succeeds")
 }
 
-fn load_and_build(name: &str, toml_str: &str) -> Vec<u8> {
-    let path = common::write_layout_file(name, toml_str);
-    common::build_block(&path, "block", ConversionMode::Checked, None).expect("build succeeds")
+fn build_with_values(layout: &str) -> (Vec<u8>, serde_json::Value) {
+    common::build_block_with_values(layout, ConversionMode::Checked, None).expect("build succeeds")
 }
 
-fn load_and_build_with_values(name: &str, toml_str: &str) -> (Vec<u8>, serde_json::Value) {
-    let path = common::write_layout_file(name, toml_str);
-    common::build_block_with_values(&path, "block", ConversionMode::Checked)
-        .expect("build succeeds")
-}
-
-fn load_and_fail(name: &str, toml_str: &str) -> String {
-    let path = common::write_layout_file(name, toml_str);
-    let err = common::build_block(&path, "block", ConversionMode::Checked, None).unwrap_err();
+fn build_error(layout: &str) -> String {
+    let err = common::build_block(layout, ConversionMode::Checked, None).unwrap_err();
     common::error_chain(&err)
 }
 
@@ -55,7 +48,7 @@ ptr = { ref = "field_b", type = "u16" }
 "#,
     );
 
-    let bytes = load_and_build("ref_u16", &toml);
+    let bytes = build(&toml);
     assert_eq!(bytes.len(), 6);
     assert_eq!(&bytes[4..6], &0x102u16.to_le_bytes());
 }
@@ -71,7 +64,7 @@ ptr = { ref = "target", type = "u16" }
 "#,
     );
 
-    let err = load_and_fail("ref_u16_offset_overflow", &toml);
+    let err = build_error(&toml);
     assert!(
         err.contains("invalid layout")
             && err.contains("ref 'ptr' target 'target'")
@@ -90,7 +83,7 @@ target = { value = 0xFF, type = "u32" }
 "#,
     );
 
-    let bytes = load_and_build("ref_u64", &toml);
+    let bytes = build(&toml);
     assert_eq!(bytes.len(), 16);
     let expected_addr: u64 = 0x2000 + 8;
     assert_eq!(&bytes[0..8], &expected_addr.to_le_bytes());
@@ -99,7 +92,7 @@ target = { value = 0xFF, type = "u32" }
 
 #[test]
 fn ref_big_endian() {
-    let toml = ref_layout_with_abi(
+    let toml = layout(
         0x4000,
         "generic-be",
         r#"
@@ -108,7 +101,7 @@ target = { value = 0xAB, type = "u32" }
 "#,
     );
 
-    let bytes = load_and_build("ref_big_endian", &toml);
+    let bytes = build(&toml);
     assert_eq!(bytes.len(), 8);
     assert_eq!(&bytes[0..4], &0x4004u32.to_be_bytes());
     assert_eq!(&bytes[4..8], &0xABu32.to_be_bytes());
@@ -127,7 +120,7 @@ ptr_a_again = { ref = "field_a", type = "u32" }
 "#,
     );
 
-    let bytes = load_and_build("ref_distinct_and_repeated", &toml);
+    let bytes = build(&toml);
     assert_eq!(bytes.len(), 16);
     assert_eq!(&bytes[4..8], &0x0u32.to_le_bytes());
     assert_eq!(&bytes[8..12], &0x2u32.to_le_bytes());
@@ -144,7 +137,7 @@ ptr = { ref = "target", type = "u32" }
 "#,
     );
 
-    let (bytes, values) = load_and_build_with_values("ref_json_export", &toml);
+    let (bytes, values) = build_with_values(&toml);
     assert_eq!(&bytes[4..8], &0x1000u32.to_le_bytes());
     assert_eq!(&values["ptr"], &serde_json::json!(0x1000u64));
     assert_eq!(&values["target"], &serde_json::json!(0x42u64));
@@ -160,7 +153,7 @@ external_ptr = { ref = 0x40001000, type = "u32" }
 "#,
     );
 
-    let (bytes, values) = load_and_build_with_values("ref_scalar_literals", &toml);
+    let (bytes, values) = build_with_values(&toml);
     assert_eq!(&bytes[0..4], &0u32.to_le_bytes());
     assert_eq!(&bytes[4..8], &0x40001000u32.to_le_bytes());
     assert_eq!(&values["null_ptr"], &serde_json::json!(0));
@@ -177,7 +170,7 @@ ptrs = { ref = ["target", 0, 0x40001000], type = "u32[5]" }
 "#,
     );
 
-    let (bytes, values) = load_and_build_with_values("reflist_mixed", &toml);
+    let (bytes, values) = build_with_values(&toml);
     assert_eq!(bytes.len(), 24);
     assert_eq!(&bytes[4..8], &0x1000u32.to_le_bytes());
     assert_eq!(&bytes[8..12], &0u32.to_le_bytes());
@@ -191,7 +184,7 @@ ptrs = { ref = ["target", 0, 0x40001000], type = "u32[5]" }
 
 #[test]
 fn c28x_reflist_converts_paths_but_keeps_literals_in_word_address_units() {
-    let toml = ref_layout_with_abi(
+    let toml = layout(
         0x1000,
         "ti-c28x-eabi",
         r#"
@@ -201,7 +194,7 @@ ptrs = { ref = ["target", 0x1234], type = "u32[2]", exact_size = true }
 "#,
     );
 
-    let bytes = load_and_build("reflist_c28x_addresses", &toml);
+    let bytes = build(&toml);
     assert_eq!(bytes.len(), 12);
     assert_eq!(&bytes[4..8], &0x1001u32.to_le_bytes());
     assert_eq!(&bytes[8..12], &0x1234u32.to_le_bytes());
@@ -267,7 +260,7 @@ fn reflist_rejects_invalid_targets_shapes_and_lengths() {
             0,
             &format!("target = {{ value = 1, type = \"u32\" }}\n{field}"),
         );
-        let error = load_and_fail(name, &layout);
+        let error = build_error(&layout);
         assert!(
             error.contains(expected),
             "expected '{expected}' for {name}, got: {error}"
@@ -335,7 +328,7 @@ field = { value = 0x42, type = "u32" }
     ];
 
     for (name, toml, expected) in cases {
-        let err = load_and_fail(name, &toml);
+        let err = build_error(&toml);
         assert!(
             err.contains(expected),
             "Expected '{}' error for {}, got: {}",

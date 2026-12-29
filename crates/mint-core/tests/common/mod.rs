@@ -1,85 +1,63 @@
 #![allow(dead_code)]
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use mint_core::data::DataSource;
-use mint_core::{BuildOptions, ConversionMode, Layout};
+use mint_core::error::MintError;
+use mint_core::{BuildArtifact, BuildOptions, ConversionMode, Layout};
 
-static UNIQUE_FILE_ID: AtomicU64 = AtomicU64::new(0);
+pub fn numeric_layout(data: &str) -> String {
+    format!(
+        r#"
+[mint]
+abi = "generic-le"
 
-fn test_out_dir() -> PathBuf {
-    std::env::temp_dir()
-        .join("mint-core-tests")
-        .join(std::process::id().to_string())
+[block.header]
+start_address = 0x80000
+length = 0x100
+padding = 0x00
+
+[block.data]
+{data}
+"#
+    )
 }
 
-fn ensure_out_dir() {
-    fs::create_dir_all(test_out_dir()).unwrap();
-}
-
-pub fn write_layout_file(file_stem: &str, contents: &str) -> String {
-    ensure_out_dir();
-    let unique_id = UNIQUE_FILE_ID.fetch_add(1, Ordering::Relaxed);
-    let path = test_out_dir().join(format!("{file_stem}-{unique_id}.toml"));
-    std::fs::write(&path, contents).expect("write layout file");
-    path.to_string_lossy().into_owned()
-}
-
-pub fn unique_out_path(stem: &str, ext: &str) -> PathBuf {
-    ensure_out_dir();
-    let unique_id = UNIQUE_FILE_ID.fetch_add(1, Ordering::Relaxed);
-    test_out_dir().join(format!("{stem}-{unique_id}.{ext}"))
+fn build(
+    toml: &str,
+    conversion: ConversionMode,
+    data_source: Option<&dyn DataSource>,
+    capture_values: bool,
+) -> Result<BuildArtifact, MintError> {
+    Layout::parse("test.toml", toml)?
+        .prepare(Some("block"))?
+        .build(
+            data_source,
+            BuildOptions {
+                conversion,
+                capture_values,
+            },
+        )
 }
 
 pub fn build_block(
-    layout_path: impl AsRef<Path>,
-    block_name: &str,
+    toml: &str,
     conversion: ConversionMode,
     data_source: Option<&dyn DataSource>,
-) -> Result<Vec<u8>, mint_core::error::MintError> {
-    let layout_path = layout_path.as_ref();
-    let layout = Layout::load(layout_path)?;
-    let artifact = layout.prepare(Some(block_name))?.build(
-        data_source,
-        BuildOptions {
-            conversion,
-            capture_values: false,
-        },
-    )?;
-    let bytestream = artifact
-        .ranges
-        .into_iter()
-        .next()
-        .expect("one requested block produces one range")
-        .bytestream;
-    Ok(bytestream)
+) -> Result<Vec<u8>, MintError> {
+    let mut artifact = build(toml, conversion, data_source, false)?;
+    Ok(artifact.ranges.remove(0).bytestream)
 }
 
 pub fn build_block_with_values(
-    layout_path: impl AsRef<Path>,
-    block_name: &str,
+    toml: &str,
     conversion: ConversionMode,
-) -> Result<(Vec<u8>, serde_json::Value), mint_core::error::MintError> {
-    let layout_path = layout_path.as_ref();
-    let layout = Layout::load(layout_path)?;
-    let artifact = layout.prepare(Some(block_name))?.build(
-        None,
-        BuildOptions {
-            conversion,
-            capture_values: true,
-        },
-    )?;
-    let bytestream = artifact
-        .ranges
-        .into_iter()
-        .next()
-        .expect("one requested block produces one range")
-        .bytestream;
-    let report = artifact.used_values.expect("captured values report");
-    let values = report[layout_path.to_string_lossy().as_ref()][block_name].clone();
-    Ok((bytestream, values))
+    data_source: Option<&dyn DataSource>,
+) -> Result<(Vec<u8>, serde_json::Value), MintError> {
+    let mut artifact = build(toml, conversion, data_source, true)?;
+    let mut report = artifact.used_values.expect("captured values report");
+    Ok((
+        artifact.ranges.remove(0).bytestream,
+        report["test.toml"]["block"].take(),
+    ))
 }
 
 pub fn error_chain(err: &dyn std::error::Error) -> String {

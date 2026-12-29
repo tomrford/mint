@@ -14,12 +14,6 @@ fn skill_guide_names_every_topic_and_each_topic_prints_its_own_page() {
     assert!(!unknown.status.success());
     assert!(unknown.stdout.is_empty());
     let stderr = String::from_utf8(unknown.stderr).expect("stderr is utf8");
-    let topics = stderr
-        .split_once("[possible values: ")
-        .and_then(|(_, rest)| rest.split_once(']'))
-        .map(|(list, _)| list.split(", ").collect::<Vec<_>>())
-        .unwrap_or_else(|| panic!("unknown topic error lists no valid topics: {stderr}"));
-
     let print = |args: &[&str]| {
         let output = mint_command()
             .args(args)
@@ -35,31 +29,33 @@ fn skill_guide_names_every_topic_and_each_topic_prints_its_own_page() {
     };
 
     let guide = print(&["skill"]);
-    let named = guide
-        .split("mint skill ")
-        .skip(1)
-        .filter_map(|rest| {
-            let topic = rest
-                .split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
-                .next()?;
-            (!topic.is_empty()).then_some(topic)
+    assert_eq!(guide, include_str!("../skill/mint/SKILL.md"));
+    let help = print(&["skill", "--help"]);
+    let topics = help
+        .lines()
+        .filter_map(|line| {
+            line.trim_start()
+                .strip_prefix("- ")?
+                .split_once(':')
+                .map(|(name, _)| name)
         })
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(
-        named,
-        topics.iter().copied().collect(),
-        "the guide must name exactly the topics `mint skill` accepts"
-    );
+    let named = guide
+        .split('`')
+        .filter_map(|code| code.strip_prefix("mint skill "))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(!topics.is_empty(), "no topics in {help}");
+    assert_eq!(named, topics, "the guide must name every available topic");
 
-    let mut pages = vec![guide];
     for topic in topics {
-        let page = print(&["skill", topic]);
-        assert!(!page.trim().is_empty(), "topic {topic} printed nothing");
         assert!(
-            !pages.contains(&page),
-            "topic {topic} repeats the guide or another topic"
+            stderr.contains(topic),
+            "unknown topic should list {topic}: {stderr}"
         );
-        pages.push(page);
+        let page = print(&["skill", topic]);
+        let reference = std::fs::read_to_string(format!("doc/{topic}.md")).unwrap();
+        assert!(!page.trim().is_empty(), "topic {topic} printed nothing");
+        assert_eq!(page, reference, "mint skill {topic}");
     }
 }
 

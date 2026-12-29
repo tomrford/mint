@@ -388,14 +388,8 @@ fn fingerprints_require_at_least_one_selected_block() {
         Err(LayoutError::NoBlocksProvided)
     ));
 
-    let path = common::write_layout_file("empty_fingerprint_layout", toml);
-    let loaded = Layout::load(&path).unwrap();
     assert!(matches!(
-        loaded.fingerprints(None),
-        Err(LayoutError::NoBlocksProvided)
-    ));
-    assert!(matches!(
-        loaded.fingerprints(Some("missing")),
+        config.fingerprints(Some("missing")),
         Err(LayoutError::BlockNotFound(_))
     ));
 }

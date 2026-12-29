@@ -1,11 +1,7 @@
-use mint_core::{BuildOptions, Layout};
+use mint_core::{BuildArtifact, BuildOptions, Layout};
 
-fn layout(data: &str) -> String {
-    layout_for_abi("generic-le", data)
-}
-
-fn layout_for_abi(abi: &str, data: &str) -> String {
-    format!(
+fn build(abi: &str, data: &str) -> BuildArtifact {
+    let layout = format!(
         r#"
 [mint]
 abi = "{abi}"
@@ -18,26 +14,22 @@ padding = 0xEE
 [block.data]
 {data}
 "#
-    )
-}
-
-fn build_output(data: &str) -> Vec<u8> {
-    build_output_for_abi("generic-le", data)
-}
-
-fn build_output_for_abi(abi: &str, data: &str) -> Vec<u8> {
-    let config =
-        Layout::parse("aggregate.toml", &layout_for_abi(abi, data)).expect("layout parses");
-    let artifact = config
+    );
+    Layout::parse("aggregate.toml", &layout)
+        .unwrap()
         .prepare(Some("block"))
         .and_then(|plan| plan.build(None, BuildOptions::default()))
-        .expect("block builds");
-    artifact.ranges[0].bytestream.clone()
+        .expect("block builds")
+}
+
+fn bytes(abi: &str, data: &str) -> Vec<u8> {
+    build(abi, data).ranges.remove(0).bytestream
 }
 
 #[test]
 fn aggregates_align_recursively_beyond_one_nesting_depth() {
-    let output = build_output(
+    let artifact = build(
+        "generic-le",
         r#"
 prefix = { value = 0x11, type = "u8" }
 outer.inner.byte = { value = 0x22, type = "u8" }
@@ -47,6 +39,8 @@ sibling = { value = 0x55, type = "u8" }
 "#,
     );
 
+    let output = &artifact.ranges[0].bytestream;
+    assert_eq!(artifact.stats.block_stats[0].layout_stats.reserved_size, 40);
     assert_eq!(output.len(), 40);
     assert_eq!(output[0], 0x11);
     assert_eq!(output[8], 0x22);
@@ -64,7 +58,7 @@ sibling = { value = 0x55, type = "u8" }
 
 #[test]
 fn tricore_uses_four_byte_alignment_and_eight_byte_array_stride_for_u64() {
-    let output = build_output_for_abi(
+    let output = bytes(
         "tricore-eabi-le",
         r#"
 word = { value = 0x44332211, type = "u32" }
@@ -84,7 +78,7 @@ tail = { value = 0xAA55, type = "u16" }
 
 #[test]
 fn tricore_aligns_multi_octet_byte_aggregates_to_two_octets() {
-    let output = build_output_for_abi(
+    let output = bytes(
         "tricore-eabi-le",
         r#"
 first = { value = 0x11, type = "u8" }
@@ -101,7 +95,7 @@ last = { value = 0x66, type = "u8" }
 
 #[test]
 fn c28x_matches_compiler_probed_aggregate_shapes() {
-    let u16_u64 = build_output_for_abi(
+    let u16_u64 = bytes(
         "ti-c28x-eabi",
         r#"
 first = { value = 0x1122, type = "u16" }
@@ -111,7 +105,7 @@ second = { value = 0x7766554433221100, type = "u64" }
     assert_eq!(u16_u64.len(), 12);
     assert_eq!(&u16_u64[4..12], &0x7766554433221100u64.to_le_bytes());
 
-    let u64_u16 = build_output_for_abi(
+    let u64_u16 = bytes(
         "ti-c28x-eabi",
         r#"
 first = { value = 0x7766554433221100, type = "u64" }
@@ -121,7 +115,7 @@ second = { value = 0x1122, type = "u16" }
     assert_eq!(u64_u16.len(), 12);
     assert_eq!(&u64_u16[8..10], &0x1122u16.to_le_bytes());
 
-    let u16_f32 = build_output_for_abi(
+    let u16_f32 = bytes(
         "ti-c28x-eabi",
         r#"
 first = { value = 0x1122, type = "u16" }
@@ -134,7 +128,8 @@ second = { value = 1.5, type = "f32" }
 
 #[test]
 fn refs_follow_aligned_branch_and_leaf_offsets() {
-    let output = build_output(
+    let output = bytes(
+        "generic-le",
         r#"
 prefix = { value = 0x11, type = "u8" }
 group.small = { value = 0x22, type = "u8" }
@@ -152,21 +147,13 @@ leaf_ref = { ref = "group.word", type = "u32" }
 
 #[test]
 fn root_tail_padding_sets_reserved_size() {
-    let config = Layout::parse(
-        "aggregate.toml",
-        &layout(
-            r#"
+    let artifact = build(
+        "generic-le",
+        r#"
 word = { value = 0x44332211, type = "u32" }
 last = { value = 0x55, type = "u8" }
 "#,
-        ),
-    )
-    .expect("layout parses");
-    let artifact = config
-        .prepare(Some("block"))
-        .and_then(|plan| plan.build(None, BuildOptions::default()))
-        .expect("build succeeds");
-
+    );
     assert_eq!(artifact.stats.block_stats[0].layout_stats.reserved_size, 8);
     assert_eq!(
         artifact.ranges[0].bytestream,

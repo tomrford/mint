@@ -10,24 +10,7 @@ fn build_inline(
     conversion: ConversionMode,
     data_source: Option<&dyn DataSource>,
 ) -> Result<Vec<u8>, MintError> {
-    let layout = common::write_layout_file(
-        "strict_conversions",
-        &format!(
-            r#"
-[mint]
-abi = "generic-le"
-
-[block.header]
-start_address = 0x80000
-length = 0x100
-padding = 0x00
-
-[block.data]
-{data}
-"#
-        ),
-    );
-    common::build_block(layout, "block", conversion, data_source)
+    common::build_block(&common::numeric_layout(data), conversion, data_source)
 }
 
 #[test]
@@ -184,10 +167,7 @@ fn strict_accepts_json_round_tripped_from_a_browser_float32() {
 
 #[test]
 fn captured_values_follow_the_encoded_scalars_arrays_and_matrices() {
-    use mint_core::BuildOptions;
-    let path = common::write_layout_file(
-        "applied",
-        r#"
+    let layout = r#"
 [mint]
 abi = "generic-le"
 [block.header]
@@ -197,33 +177,22 @@ length = 64
 gain = { type = "f32", default = 3.3 }
 samples = { type = "f32[2]", value = [16777217, 1] }
 grid = { type = "uq8.8[1][2]" }
-"#,
-    );
+"#;
     let source = JsonDataSource::from_str(
         r#"{"Default":{"grid":[[1.3,0.5]]}}"#,
         &["Default".to_owned()],
     )
     .unwrap();
-    let artifact = mint_core::Layout::load(&path)
-        .unwrap()
-        .prepare(None)
-        .unwrap()
-        .build(
-            Some(&source),
-            BuildOptions {
-                conversion: ConversionMode::Checked,
-                capture_values: true,
-            },
-        )
-        .unwrap();
+    let (bytes, values) =
+        common::build_block_with_values(layout, ConversionMode::Checked, Some(&source)).unwrap();
     assert_eq!(
-        artifact.ranges[0].bytestream,
+        bytes,
         [
             0x33, 0x33, 0x53, 0x40, 0, 0, 0x80, 0x4b, 0, 0, 0x80, 0x3f, 0x4d, 1, 0x80, 0
         ]
     );
     assert_eq!(
-        artifact.used_values.unwrap()[&path]["block"],
+        values,
         serde_json::json!({
             "gain": f64::from(3.3_f32), "samples": [16777216.0, 1.0], "grid": [[1.30078125, 0.5]]
         })
@@ -232,9 +201,7 @@ grid = { type = "uq8.8[1][2]" }
 
 #[test]
 fn lenient_capture_reports_saturation_and_truncation() {
-    let layout = common::write_layout_file(
-        "clamped",
-        r#"
+    let layout = r#"
 [mint]
 abi = "generic-le"
 [block.header]
@@ -244,10 +211,9 @@ length = 64
 counts = { type = "u8[2]", value = [300, 1.5] }
 limit = { type = "uq64.0", value = 1e30 }
 ratio = { type = "uq0.64", value = 1.0 }
-"#,
-    );
+"#;
     let (_, values) =
-        common::build_block_with_values(&layout, "block", ConversionMode::Lenient).unwrap();
+        common::build_block_with_values(layout, ConversionMode::Lenient, None).unwrap();
     assert_eq!(values["counts"], serde_json::json!([255, 1]));
     assert_eq!(values["limit"], u64::MAX);
     assert_eq!(

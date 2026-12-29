@@ -266,7 +266,14 @@ ptr={ type="u32", ref="axes[1].loop_cfg[0].ki" }
 "#;
     let config = Layout::parse("demo", toml).unwrap();
     let plan = config.prepare(None).unwrap();
-    let data=JsonDataSource::from_str(r#"{"Default":{"axes[0].loop_cfg[0].kp":10,"axes[0].loop_cfg[0].ki":11,"axes[1].loop_cfg[0].kp":20,"axes[1].loop_cfg[0].ki":21}}"#,&["Default".into()]).unwrap();
+    let data = JsonDataSource::from_value(
+        serde_json::json!({"Default": {
+            "axes[0].loop_cfg[0].kp": 10, "axes[0].loop_cfg[0].ki": 11,
+            "axes[1].loop_cfg[0].kp": 20, "axes[1].loop_cfg[0].ki": 21,
+        }}),
+        &["Default".into()],
+    )
+    .unwrap();
     let result = plan
         .build(
             Some(&data),
@@ -276,19 +283,31 @@ ptr={ type="u32", ref="axes[1].loop_cfg[0].ki" }
             },
         )
         .unwrap();
-    assert_eq!(&result.ranges[0].bytestream[16..], &[6, 128, 0, 0]);
     assert_eq!(
-        result.used_values.unwrap()["demo"]["config"]["axes"][1]["loop_cfg"][0]["ki"],
-        21
+        result.ranges[0].bytestream,
+        [
+            10, 0, 0, 0, 11, 0, 255, 255, 20, 0, 0, 0, 21, 0, 255, 255, 6, 128, 0, 0
+        ]
     );
-    assert!(
-        plan.inspect()
-            .next()
-            .unwrap()
-            .fields
-            .iter()
-            .any(|field| field.path == "axes[1].loop_cfg[0].ki" && field.offset == 12)
+    assert_eq!(
+        result.used_values.unwrap()["demo"]["config"]["axes"],
+        serde_json::json!([
+            {"loop_cfg": [{"kp":10, "ki":11}]},
+            {"loop_cfg": [{"kp":20, "ki":21}]},
+        ])
     );
+    let block = plan.inspect().next().unwrap();
+    let field = block
+        .fields
+        .iter()
+        .find(|f| f.path == "axes[1].loop_cfg[0].ki")
+        .unwrap();
+    assert_eq!(field.offset, 12);
+    assert!(matches!(
+        &field.kind,
+        mint_core::inspect::FieldKind::Leaf { source: mint_core::inspect::Source::Input { name, .. }, .. }
+        if name == &field.path
+    ));
     for bad in [
         "axes[2].loop_cfg[0].ki",
         "axes.loop_cfg[0].ki",

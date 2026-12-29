@@ -40,9 +40,7 @@ base = { const = "block.start_address", type = "u32" }
 len = { const = "block.length", type = "u32" }
 "#,
     );
-    let path = common::write_layout_file("const_shapes", &toml);
-    let bytes =
-        common::build_block(&path, "block", ConversionMode::Checked, None).expect("build succeeds");
+    let bytes = common::build_block(&toml, ConversionMode::Checked, None).expect("build succeeds");
 
     let mut expected = Vec::new();
     expected.extend(0xDEADBEEFu32.to_le_bytes());
@@ -72,15 +70,8 @@ len = { const = "block.length", type = "u32" }
 
 #[test]
 fn const_unknown_name_lists_available_consts() {
-    let path = common::write_layout_file(
-        "const_unknown",
-        &const_layout(
-            r#"
-field = { const = "missing", type = "u32" }
-"#,
-        ),
-    );
-    let err = common::build_block(&path, "block", ConversionMode::Checked, None).unwrap_err();
+    let toml = const_layout(r#"field = { const = "missing", type = "u32" }"#);
+    let err = common::build_block(&toml, ConversionMode::Checked, None).unwrap_err();
     let message = common::error_chain(&err);
 
     assert!(message.contains("Const 'missing' not found"), "{message}");
@@ -90,8 +81,8 @@ field = { const = "missing", type = "u32" }
 
 #[test]
 fn const_rejects_collision_with_promoted_header_name() {
-    let path = common::write_layout_file(
-        "const_collision",
+    let err = mint_core::Layout::parse(
+        "collision.toml",
         r#"
 [mint]
 abi = "generic-le"
@@ -106,8 +97,8 @@ length = 0x40
 [block.data]
 field = { value = 1, type = "u8" }
 "#,
-    );
-    let err = mint_core::Layout::load(&path).expect_err("layout should be rejected");
+    )
+    .expect_err("layout should be rejected");
 
     assert!(
         err.to_string().contains(
@@ -119,8 +110,8 @@ field = { value = 1, type = "u8" }
 
 #[test]
 fn const_rejects_nested_tables_during_deserialization() {
-    let path = common::write_layout_file(
-        "const_nested",
+    let err = mint_core::Layout::parse(
+        "nested.toml",
         r#"
 [mint]
 abi = "generic-le"
@@ -135,8 +126,8 @@ length = 0x40
 [block.data]
 field = { value = 1, type = "u8" }
 "#,
-    );
-    let err = mint_core::Layout::load(&path).expect_err("layout should be rejected");
+    )
+    .expect_err("layout should be rejected");
 
     let message = err.to_string();
     assert!(
