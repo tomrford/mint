@@ -313,7 +313,7 @@ config_schema = { fingerprint = "config", type = "u64" }
 
 Mint checks each named type's member offsets and size once, then checks where each instance sits in its parent.
 
-When two blocks in a layout share a type, generate one header for both if the same C source file uses them together. Separate headers each define the type, so including both causes a duplicate typedef error.
+When two blocks in a layout share a type, generate one header for both if the same C source file uses them together. Separate headers each define the type, so including both causes a duplicate typedef error. Each type name in a combined header must refer to one shared declaration. Avoid type and field names that the included headers define as macros, such as `NULL` and `INT_MAX`.
 
 ```sh
 mint header layout.toml#encoder layout.toml#drive -o controls.h

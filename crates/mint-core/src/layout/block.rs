@@ -62,20 +62,20 @@ impl Config {
     }
 }
 
-struct RawConfig {
+struct RawConfig<T> {
     mint: MintConfig,
-    blocks: IndexMap<String, Block<toml::Spanned<toml::Value>>>,
+    blocks: IndexMap<String, Block<T>>,
 }
 
-impl<'de> Deserialize<'de> for RawConfig {
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for RawConfig<T> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        struct ConfigVisitor;
+        struct ConfigVisitor<T>(std::marker::PhantomData<T>);
 
-        impl<'de> Visitor<'de> for ConfigVisitor {
-            type Value = RawConfig;
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ConfigVisitor<T> {
+            type Value = RawConfig<T>;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("a layout configuration table")
@@ -108,26 +108,17 @@ impl<'de> Deserialize<'de> for RawConfig {
             }
         }
 
-        deserializer.deserialize_map(ConfigVisitor)
+        deserializer.deserialize_map(ConfigVisitor(std::marker::PhantomData))
     }
 }
 
-impl RawConfig {
-    fn resolve(self, text: Option<&str>) -> Result<Config, String> {
+impl<T> RawConfig<T> {
+    fn resolve(self, parse: impl Fn(T, &Types) -> Result<Entry, String>) -> Result<Config, String> {
         let mint = self.mint;
         let mut blocks = IndexMap::with_capacity(self.blocks.len());
         for (name, block) in self.blocks {
-            let start = block.data.span().start;
-            let data = Entry::parse(block.data.into_inner(), &mint.types).map_err(|err| {
-                let location = text.map_or_else(String::new, |text| {
-                    let before = &text[..start];
-                    let line = before.matches('\n').count() + 1;
-                    let last = before.rsplit_once('\n').map_or(before, |(_, tail)| tail);
-                    let column = last.chars().count() + 1;
-                    format!(" at line {line}, column {column}")
-                });
-                format!("in block '{name}'{location}: {err}")
-            })?;
+            let data = parse(block.data, &mint.types)
+                .map_err(|err| format!("in block '{name}': {err}"))?;
             blocks.insert(
                 name,
                 Block {
@@ -154,16 +145,25 @@ impl RawConfig {
 
 impl Config {
     pub(super) fn parse(text: &str) -> Result<Self, String> {
-        toml::from_str::<RawConfig>(text)
+        toml::from_str::<RawConfig<toml::Spanned<toml::Value>>>(text)
             .map_err(|e| e.to_string())?
-            .resolve(Some(text))
+            .resolve(|data, types| {
+                let start = data.span().start;
+                Entry::parse(data.into_inner(), types).map_err(|err| {
+                    let before = &text[..start];
+                    let line = before.matches('\n').count() + 1;
+                    let last = before.rsplit_once('\n').map_or(before, |(_, tail)| tail);
+                    let column = last.chars().count() + 1;
+                    format!("at line {line}, column {column}: {err}")
+                })
+            })
     }
 }
 
 impl<'de> Deserialize<'de> for Config {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         RawConfig::deserialize(deserializer)?
-            .resolve(None)
+            .resolve(Entry::parse)
             .map_err(D::Error::custom)
     }
 }

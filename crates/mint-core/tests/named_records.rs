@@ -1,3 +1,5 @@
+mod common;
+
 use mint_core::build::{BlockSelector, BuildOptions, NamedLayout, PreparedBuild};
 use mint_core::data::JsonDataSource;
 use mint_core::{fingerprint, layout};
@@ -85,6 +87,38 @@ ptr = { type = "u32", ref = "rear.offset" }
             16, 128, 0, 0,
         ]
     );
+}
+
+#[test]
+fn layouts_deserialize_from_toml_values_without_source_spans() {
+    let value = toml::from_str::<toml::Value>(LAYOUT).unwrap();
+    let config: layout::block::Config = value.try_into().unwrap();
+    let fields = mint_core::inspect::layout(&config, None).unwrap();
+    assert!(
+        fields[0]
+            .fields
+            .iter()
+            .any(|f| f.path == "rear.offset" && f.offset == 16)
+    );
+}
+
+#[test]
+fn combining_blocks_cannot_alias_distinct_definitions_of_the_same_c_type() {
+    let mut config = layout::parse_toml_layout(LAYOUT).unwrap();
+    let other =
+        layout::parse_toml_layout(&LAYOUT.replace("f32", "u32").replace("0x8000", "0x9000"))
+            .unwrap();
+    config
+        .blocks
+        .insert("other".into(), other.blocks.into_values().next().unwrap());
+    let layouts = [NamedLayout {
+        name: "combined".into(),
+        config,
+    }];
+    let header =
+        mint_core::header::generate_from_layouts(&layouts, &[BlockSelector::all("combined")]);
+    let error = common::error_chain(&header.unwrap_err());
+    assert!(error.contains("calibration_t"), "{error}");
 }
 
 #[test]

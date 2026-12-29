@@ -11,7 +11,8 @@ use crate::layout::selection::{
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 
 /// Generate a complete C11 header for the selected layout blocks.
 pub fn generate(blocks: &[BlockSelector]) -> Result<String, MintError> {
@@ -130,9 +131,9 @@ enum MacroOrigin {
 
 struct NameRegistry {
     block_prefixes: HashMap<String, String>,
-    // A block owns its typedef exclusively. Record types can be reused
-    // across blocks from the same layout.
-    typedefs: HashMap<String, Option<PathBuf>>,
+    // Blocks can be moved between parsed layouts. Only the same shared
+    // declaration may reuse a typedef, even when the layout path matches.
+    typedefs: HashMap<String, Option<Arc<Record>>>,
     macros: HashMap<String, MacroOrigin>,
     members: HashSet<String>,
 }
@@ -178,15 +179,20 @@ impl NameRegistry {
         Ok(())
     }
 
-    fn register_type(&mut self, name: &str, record: Option<&Path>) -> Result<bool, LayoutError> {
+    fn register_type(
+        &mut self,
+        name: &str,
+        record: Option<&Arc<Record>>,
+    ) -> Result<bool, LayoutError> {
         if let Some(existing) = self.typedefs.get(name) {
-            if record.is_some() && existing.as_deref() == record {
+            if let (Some(previous), Some(current)) = (existing, record)
+                && Arc::ptr_eq(previous, current)
+            {
                 return Ok(false);
             }
             return Err(header_error(format!("duplicate C type name '{name}'")));
         }
-        self.typedefs
-            .insert(name.to_owned(), record.map(Path::to_path_buf));
+        self.typedefs.insert(name.to_owned(), record.cloned());
         Ok(true)
     }
 
@@ -260,9 +266,9 @@ impl HeaderEmitter {
         );
     }
 
-    fn emit_record(&mut self, record: &Record, layout: &Path) -> Result<(), LayoutError> {
+    fn emit_record(&mut self, record: &Arc<Record>) -> Result<(), LayoutError> {
         let ty = &record.name;
-        if !self.names.register_type(ty, Some(layout))? {
+        if !self.names.register_type(ty, Some(record))? {
             return Ok(());
         }
 
@@ -273,7 +279,7 @@ impl HeaderEmitter {
             self.assert_offset(ty, ty, name, member.offset);
             let (c_type, dimensions, fixed) = match &member.kind {
                 Kind::Record(shape) => {
-                    self.emit_record(&shape.element, layout)?;
+                    self.emit_record(&shape.element)?;
                     has_arrays |= self.records_with_arrays.contains(&shape.element.name);
                     (shape.element.name.as_str(), record_dimensions(shape), None)
                 }
@@ -339,7 +345,6 @@ impl HeaderEmitter {
         let root = &selected.plan.root;
         let mut block_emitter = BlockEmitter {
             header: self,
-            layout: selected.path,
             block_name,
             typedef_name: &typedef_name,
             field_path: String::new(),
@@ -400,7 +405,6 @@ fn record_dimensions(shape: &Shape) -> LeafDimensions {
 
 struct BlockEmitter<'a, 'b> {
     header: &'b mut HeaderEmitter,
-    layout: &'a Path,
     block_name: &'a str,
     typedef_name: &'a str,
     field_path: String,
@@ -430,7 +434,7 @@ impl BlockEmitter<'_, '_> {
             match node {
                 LayoutNode::Record(r) => {
                     let shape = &r.instance.record;
-                    self.header.emit_record(&shape.element, self.layout)?;
+                    self.header.emit_record(&shape.element)?;
                     let _ = write!(out, "{indent}{} {name}", shape.element.name);
                     if shape.len.is_some() {
                         let _ = write!(out, "[{}_LEN]", self.macro_path);
