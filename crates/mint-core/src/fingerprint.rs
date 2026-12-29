@@ -21,7 +21,8 @@ impl BlockFingerprint {
 
 impl Layout {
     /// Calculate one or all block fingerprints in declaration order.
-    /// These describe storage compatibility. Input names and defaults are excluded.
+    /// Pass `None` for all blocks. Empty layouts return [`LayoutError::NoBlocksProvided`].
+    /// Fingerprints describe storage shape and exclude input names and defaults.
     pub fn fingerprints(&self, block: Option<&str>) -> Result<Vec<BlockFingerprint>, LayoutError> {
         let roots = select_blocks(self, block)?;
         if roots.is_empty() {

@@ -1,4 +1,8 @@
 //! Inspect resolved storage and parameter uses without loading any data.
+//!
+//! A [`Field::path`] describes where a result appears in its block. [`Source`]
+//! describes where the input comes from. Several fields can read the same
+//! input with different defaults and conversions.
 use crate::build::LayoutStats;
 use crate::layout::Layout;
 use crate::layout::abi::{Abi, ScalarAbi};
@@ -15,6 +19,7 @@ use std::path::Path;
 
 #[derive(Debug)]
 pub struct BlockLayout<'a> {
+    /// The [layout name](Layout::name) disambiguates blocks from different files.
     pub layout: &'a Path,
     pub name: &'a str,
     pub abi: Abi,
@@ -68,10 +73,12 @@ pub enum Source<'a> {
         len: usize,
         default: Option<&'a InputValue>,
     },
+    /// Scalar, array, matrix or string. The name includes any explicit binding.
     Input {
         name: Cow<'a, str>,
         default: Option<&'a InputValue>,
     },
+    /// Each named region reads an input independently.
     Bitmap(Vec<BitField<'a>>),
     Literal,
     Reference,
@@ -90,7 +97,8 @@ pub struct BitField<'a> {
 
 impl Layout {
     /// Inspect one block, or all blocks in declaration order. Performs the same
-    /// layout resolution and binding as header generation without requiring a data source.
+    /// layout resolution and binding as header generation. If you already have a
+    /// plan, use [`crate::PreparedBuild::inspect`] to reuse its resolved layout.
     pub fn inspect(&self, block: Option<&str>) -> Result<Vec<BlockLayout<'_>>, LayoutError> {
         let roots = select_blocks(self, block)?;
         if roots.is_empty() {

@@ -4,11 +4,13 @@
 
 ## Selecting blocks
 
-`build`, `header`, `fingerprint` and `layout show` take layout selectors. `layout.toml` selects every block in declaration order and `layout.toml#config` selects one. `build` and `header` accept several selectors, which may mix both forms and several files; a block selected twice is processed once, and paths that name the same file count as one layout.
+`build`, `header`, `fingerprint` and `layout show` take layout selectors. `layout.toml` selects every block in declaration order and `layout.toml#config` selects one. `build` and `header` accept several selectors, which may mix both forms and several files. Mint processes a block once at its first occurrence and groups paths that resolve to the same file.
 
-```bash
-mint build layout.toml#config layout.toml#data --xlsx data.xlsx --variants Default -o firmware.hex
-mint header layout.toml -o layout.h
+From `doc/examples` in the repository, select both blocks and generate their shared header.
+
+```sh
+mint build block.toml#config block.toml#data --xlsx data.xlsx --variants Default -o firmware.hex
+mint header block.toml -o blocks.h
 ```
 
 ## Inspecting a layout
@@ -37,7 +39,7 @@ Bitmap keys use source names or `reserved_<bit offset>_<bits>` for literals. Whe
 
 ## Fingerprints in a build system
 
-`mint fingerprint layout.toml#config` prints one 16-character lowercase hexadecimal value; `mint fingerprint layout.toml` prints `<block> <fingerprint>` lines. Stdout holds only those values, diagnostics go to stderr and failures exit non-zero, so the output can be captured directly. In CMake, re-run configuration when the layout changes and pass the value to the firmware:
+`mint fingerprint layout.toml#config` prints one 16-character lowercase hexadecimal value. `mint fingerprint layout.toml` prints `<block> <fingerprint>` lines. Stdout holds only those values, diagnostics go to stderr and failures exit non-zero, so the output can be captured directly. For a target named `firmware` in CMake 3.19 or later, track layout changes and pass the result to the compiler.
 
 ```cmake
 set(LAYOUT "${CMAKE_CURRENT_SOURCE_DIR}/layout.toml")
@@ -51,7 +53,7 @@ execute_process(
 )
 
 target_compile_definitions(
-  firmware PRIVATE "CONFIG_SCHEMA_FINGERPRINT=0x${CONFIG_FINGERPRINT}ULL"
+  firmware PRIVATE "EXPECTED_CONFIG_FINGERPRINT=0x${CONFIG_FINGERPRINT}ULL"
 )
 ```
 

@@ -35,6 +35,7 @@ impl Operation {
     }
 }
 
+/// Select one block or all blocks by layout name. File selections use the name as a path.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct BlockSelector {
     pub layout: PathBuf,
@@ -110,7 +111,8 @@ impl Selection<'static> {
 }
 
 impl<'a> Selection<'a> {
-    /// Select blocks by the names given to [`Layout::parse`], without filesystem access.
+    /// Borrow layouts with unique names. Selectors match those names without
+    /// resolving filesystem paths. The same layouts can back other selections.
     pub fn from_layouts(
         layouts: &'a [Layout],
         selectors: &[BlockSelector],

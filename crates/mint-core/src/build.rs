@@ -142,6 +142,7 @@ pub enum ConversionMode {
     Strict,
 }
 
+/// The image and statistics for one build. Independent of the borrowed layout and inputs.
 #[derive(Debug)]
 pub struct BuildArtifact {
     /// Emitted payloads in the same order as [`BuildStats::block_stats`].
@@ -155,7 +156,8 @@ pub struct BuildArtifact {
 }
 
 impl BuildArtifact {
-    /// Render the emitted ranges at their octet addresses.
+    /// Render the emitted ranges at their octet addresses. The record width
+    /// is 1 to 128 data octets and must span whole target address units.
     pub fn render(&self, format: OutputFormat, record_width: usize) -> Result<String, OutputError> {
         output::render(&self.ranges, record_width, format)
     }
@@ -167,6 +169,7 @@ struct BlockBuildResult {
     used_values: Option<serde_json::Value>,
 }
 
+/// Per-build settings. The default checks numeric bounds and omits the applied-values report.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BuildOptions {
     pub conversion: ConversionMode,
@@ -186,7 +189,9 @@ impl<'a> PreparedBuild<'a> {
         Ok(Self { selection })
     }
 
-    /// Inspect input bindings and storage in selection order.
+    /// Inspect input bindings and storage in selection order. Each iteration
+    /// expands record arrays into individual fields. Retain the results when
+    /// displaying the same layout across edits.
     pub fn inspect(&self) -> impl ExactSizeIterator<Item = BlockLayout<'_>> {
         self.selection
             .blocks()
@@ -199,6 +204,8 @@ impl<'a> PreparedBuild<'a> {
     }
 
     /// Emit fresh blocks without retaining any values from previous builds.
+    /// Pass `None` if the layout supplies all required values. An invalid edit
+    /// returns an error and leaves the plan ready for another build.
     pub fn build(
         &self,
         data_source: Option<&dyn DataSource>,

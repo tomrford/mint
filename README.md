@@ -1,57 +1,14 @@
 # mint
 
-mint builds static binary flash blocks from TOML layout files and Excel or JSON data sources. It also generates matching C headers and ABI fingerprints from those layouts.
+Mint turns a TOML layout and optional JSON or Excel inputs into Intel HEX or Motorola S-records. It generates a matching C11 header and a 64-bit ABI fingerprint for each flash block.
 
-[Upgrading from v1](https://github.com/tomrford/mint/blob/main/doc/migration-v2.md)
+## Install
 
-mint is available as:
+This branch documents Mint 3. To run the CLI from this checkout, use `cargo install --locked --path crates/mint-cli`. For the latest published release, use `cargo install --locked mint-cli`. Run `mint skill layout` for the reference that matches your binary.
 
-- `mint-core` - Rust library crate for layout parsing, data sources, bytestream assembly, output, C header rendering, ABI fingerprints, and in-memory build APIs.
-- `mint-cli` - Implements the `mint` command-line tool for building flash blocks and generating C headers and ABI fingerprints.
+## Build a block
 
-### Install
-
-```bash
-cargo add mint-core
-cargo install mint-cli
-```
-
-For Excel workbooks, use `cargo add mint-core --features excel`. The CLI always includes Excel support.
-
-The [in-memory example](https://github.com/tomrford/mint/blob/main/crates/mint-core/examples/in_memory.rs) uses `PreparedBuild` to resolve a layout once, inspect its inputs, generate a C header and rebuild with different JSON values. It renders both output formats on native Rust and `wasm32-unknown-unknown`.
-
-### Documentation
-
-- [Layout files](https://github.com/tomrford/mint/blob/main/crates/mint-cli/doc/layout.md)
-- [Data sources](https://github.com/tomrford/mint/blob/main/crates/mint-cli/doc/sources.md)
-- [Command line](https://github.com/tomrford/mint/blob/main/crates/mint-cli/doc/cli.md)
-- [Example layouts & data](https://github.com/tomrford/mint/tree/main/doc/examples)
-
-The `mint` binary carries the same pages: `mint skill layout`, `mint skill sources` and `mint skill cli` print them, and `mint skill` prints a guide for coding agents.
-
-### Quick Start
-
-```bash
-# Excel data source
-mint build block.toml --xlsx data.xlsx --variants Default --stats
-
-# JSON data source
-mint build layout.toml -j data.json --variants Debug/Default
-
-# Multiple blocks with options
-mint build layout.toml#config layout.toml#data --xlsx data.xlsx --variants Default --stats
-
-# Generate matching C typedefs and array/bitmap macros
-mint header layout.toml -o layout.h
-
-# Print every block's ABI fingerprint
-mint fingerprint layout.toml
-
-# Discover supported layout ABIs
-mint abi list
-```
-
-### Layout Example
+Save this as `layout.toml`. Firmware uses the field `limit`, and the data source calls it `Voltage limit`.
 
 ```toml
 [mint]
@@ -63,9 +20,37 @@ length = 0x100
 
 [config.data]
 schema = { fingerprint = true, type = "u64" }
-device.id = { value = 0x1234, type = "u32" }
-device.name = { name = "DeviceName", type = "u8[16]" }
-gain = { value = 1.5, type = "uq8.8" }
+limit = { type = "u16", name = "Voltage limit", default = 24 }
 ```
 
-See [`doc/examples/block.toml`](https://github.com/tomrford/mint/blob/main/doc/examples/block.toml) and its [generated header](https://github.com/tomrford/mint/blob/main/doc/examples/blocks.h) for a complete example.
+```sh
+mint layout show layout.toml
+mint header layout.toml -o config.h
+mint build layout.toml -o default.hex
+mint build layout.toml --json '{"User":{"Voltage limit":48}}' --variants User \
+  -o user.hex --export-json applied.json --stats
+```
+
+Both images use the same `config_t` layout. The first stores 24 and the second stores 48. Look for `limit` under `layout.toml` → `config` in `applied.json`.
+
+For a larger example, run this from the repository root. The [example files](https://github.com/tomrford/mint/tree/main/doc/examples) include the generated header, an Excel workbook with multiple variants and a layout with two blocks.
+
+```sh
+mint build doc/examples/block.toml --xlsx doc/examples/data.xlsx --variants Debug/Default --stats
+```
+
+## Rust library
+
+Add the published library with `cargo add mint-core`. Excel is opt-in with `--features excel` and always available in the CLI. To try the API from this checkout, run `cargo run --locked -p mint-core --example in_memory`.
+
+The [in-memory example](https://github.com/tomrford/mint/blob/main/crates/mint-core/examples/in_memory.rs) uses `Layout::parse` and `Layout::prepare` once, then inspects inputs, generates a C header and rebuilds with different JSON values. It runs on native Rust and `wasm32-unknown-unknown`.
+
+## Reference
+
+| Topic | In the CLI |
+| --- | --- |
+| [Layout files and ABI rules](https://github.com/tomrford/mint/blob/main/crates/mint-cli/doc/layout.md) | `mint skill layout` |
+| [Excel, JSON and variant fallback](https://github.com/tomrford/mint/blob/main/crates/mint-cli/doc/sources.md) | `mint skill sources` |
+| [Commands and build integration](https://github.com/tomrford/mint/blob/main/crates/mint-cli/doc/cli.md) | `mint skill cli` |
+
+`mint skill` prints the guide for coding agents. For older projects, see [upgrading from v1 to v2](https://github.com/tomrford/mint/blob/main/doc/migration-v2.md).

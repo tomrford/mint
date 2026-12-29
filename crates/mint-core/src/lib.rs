@@ -11,7 +11,7 @@
 
 //! Parse a [`Layout`] from TOML or load one from disk. Call [`Layout::prepare`]
 //! once, then [`PreparedBuild::build`] for each set of inputs. Use [`Selection`]
-//! when the image spans multiple layouts or a subset of blocks.
+//! to combine several layouts or choose multiple blocks in a specific order.
 //!
 //! ```
 //! use mint_core::{BuildOptions, Layout, data::JsonDataSource};
@@ -29,8 +29,19 @@
 //! let data = JsonDataSource::from_str(r#"{"User":{"Voltage limit":48}}"#, &["User".into()])?;
 //! let image = plan.build(Some(&data), BuildOptions::default())?;
 //! assert_eq!(image.ranges[0].bytestream, [48, 0]);
+//! let defaults = plan.build(None, BuildOptions::default())?;
+//! assert_eq!(defaults.ranges[0].bytestream, [24, 0]);
 //! # Ok::<(), mint_core::error::MintError>(())
 //! ```
+//!
+//! [`PreparedBuild::inspect`] exposes the input names, defaults and resolved
+//! offsets for a selection. Set [`BuildOptions::capture_values`] to see the
+//! [values applied](BuildArtifact::used_values) after conversion. Use
+//! [`BuildArtifact::render`] to export the resulting bytes as HEX or S-records.
+//!
+//! On `wasm32-unknown-unknown`, use [`Layout::parse`] and
+//! [`data::JsonDataSource::from_str`] to supply inputs in memory. The optional
+//! `excel` feature adds file-backed workbook support for native applications.
 
 mod build;
 pub mod data;

@@ -17,7 +17,10 @@ pub trait DataSource: Sync {
     /// Retrieves a single numeric or boolean value.
     fn retrieve_single_value(&self, name: &str) -> Result<DataValue, DataError>;
 
+    /// Return [`ValueSource::Array`] for a vector or column, or
+    /// [`ValueSource::Single`] containing [`DataValue::Str`] for text.
     fn retrieve_1d_array_or_string(&self, name: &str) -> Result<ValueSource, DataError>;
 
+    /// Return the supplied rows without padding them to the layout capacity.
     fn retrieve_2d_array(&self, name: &str) -> Result<Vec<Vec<DataValue>>, DataError>;
 }

@@ -419,7 +419,8 @@ pub(crate) fn bitmap_regions(
     })
 }
 
-/// Validated non-zero dimensions for a leaf field.
+/// Declared shape of a field. `strict` represents `exact_size` and is independent
+/// of [`crate::ConversionMode`]. Each supplied matrix row must always fill its columns.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LeafDimensions {
     Scalar,
