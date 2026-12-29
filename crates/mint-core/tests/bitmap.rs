@@ -1,4 +1,4 @@
-use mint_core::build::ConversionMode;
+use mint_core::ConversionMode;
 
 #[path = "common/mod.rs"]
 mod common;
@@ -150,7 +150,7 @@ fn bitmap_validation_rejects_invalid_shapes() {
 
 #[test]
 fn capture_preserves_each_bitmap_subfield_when_names_collide() {
-    use mint_core::build::{BlockSelector, BuildRequest, build};
+    use mint_core::BuildOptions;
     use mint_core::data::JsonDataSource;
     use mint_core::inspect::{FieldKind, Source};
     use serde_json::json;
@@ -166,9 +166,10 @@ fn capture_preserves_each_bitmap_subfield_when_names_collide() {
 ] }"#,
     );
     let path = common::write_layout_file("bitmap-report", &layout);
-    let config = mint_core::layout::load_layout(&path).unwrap();
-    let report = mint_core::inspect::layout(&config, Some("block")).unwrap();
-    let flags = report[0].fields.iter().find(|f| f.path == "flags").unwrap();
+    let config = mint_core::Layout::load(&path).unwrap();
+    let plan = config.prepare(Some("block")).unwrap();
+    let report = plan.inspect().next().unwrap();
+    let flags = report.fields.iter().find(|f| f.path == "flags").unwrap();
     let FieldKind::Leaf {
         source: Source::Bitmap(bits),
         ..
@@ -188,13 +189,15 @@ fn capture_preserves_each_bitmap_subfield_when_names_collide() {
         &["Default".into()],
     )
     .unwrap();
-    let artifact = build(BuildRequest {
-        blocks: vec![BlockSelector::all(&path)],
-        data_source: Some(&source),
-        conversion: ConversionMode::Strict,
-        capture_values: true,
-    })
-    .expect("reusing source names should still produce a report");
+    let artifact = plan
+        .build(
+            Some(&source),
+            BuildOptions {
+                conversion: ConversionMode::Strict,
+                capture_values: true,
+            },
+        )
+        .expect("reusing source names should still produce a report");
 
     assert_eq!(artifact.ranges[0].bytestream, [0x99, 0x01]);
     assert_eq!(

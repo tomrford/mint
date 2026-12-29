@@ -1,4 +1,4 @@
-use mint_core::build::ConversionMode;
+use mint_core::ConversionMode;
 
 #[path = "common/mod.rs"]
 mod common;
@@ -18,7 +18,7 @@ length = 0x20
 "#
     );
     let path = common::write_layout_file(file_stem, &layout);
-    mint_core::layout::load_layout(&path)
+    mint_core::Layout::load(&path)
         .expect_err("layout should be rejected")
         .to_string()
 }
@@ -57,7 +57,7 @@ value = {{ value = 1, type = "u16" }}
             ),
         );
 
-        let message = mint_core::layout::load_layout(&path)
+        let message = mint_core::Layout::load(&path)
             .expect_err("layout should be rejected")
             .to_string();
         assert!(
@@ -82,7 +82,7 @@ length = 0x20
 value = { value = 1, type = "u16" }
 "#,
     );
-    let error = mint_core::layout::load_layout(&missing)
+    let error = mint_core::Layout::load(&missing)
         .expect_err("layout should be rejected")
         .to_string();
     assert!(
@@ -104,7 +104,7 @@ length = 0x20
 value = { value = 1, type = "u16" }
 "#,
     );
-    let error = mint_core::layout::load_layout(&unknown)
+    let error = mint_core::Layout::load(&unknown)
         .expect_err("layout should be rejected")
         .to_string();
     assert!(
@@ -133,7 +133,7 @@ value = { value = 1, type = "u16" }
 "#,
     );
 
-    let err = mint_core::layout::load_layout(&path).expect_err("layout should be rejected");
+    let err = mint_core::Layout::load(&path).expect_err("layout should be rejected");
     let message = err.to_string();
     assert!(
         message.contains("unknown field") && message.contains("unexpected"),

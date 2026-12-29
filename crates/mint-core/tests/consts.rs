@@ -1,4 +1,4 @@
-use mint_core::build::ConversionMode;
+use mint_core::ConversionMode;
 
 #[path = "common/mod.rs"]
 mod common;
@@ -57,18 +57,11 @@ len = { const = "block.length", type = "u32" }
     assert_eq!(bytes, expected);
 
     let edited = toml.replace("0x1000", "0x2000").replace("0x40", "0x80");
-    let config = mint_core::layout::parse_toml_layout(&edited).expect("layout parses");
-    let artifact =
-        mint_core::build::build_from_layouts(mint_core::build::BuildFromLayoutsRequest {
-            layouts: vec![mint_core::build::NamedLayout {
-                name: "edited_consts".into(),
-                config,
-            }],
-            blocks: vec![mint_core::build::BlockSelector::all("edited_consts")],
-            data_source: None,
-            conversion: ConversionMode::Checked,
-            capture_values: false,
-        })
+    let config = mint_core::Layout::parse("consts.toml", &edited).expect("layout parses");
+    let artifact = config
+        .prepare(None)
+        .unwrap()
+        .build(None, mint_core::BuildOptions::default())
         .expect("edited layout builds");
     let end = expected.len();
     expected[end - 8..end - 4].copy_from_slice(&0x2000u32.to_le_bytes());
@@ -114,7 +107,7 @@ length = 0x40
 field = { value = 1, type = "u8" }
 "#,
     );
-    let err = mint_core::layout::load_layout(&path).expect_err("layout should be rejected");
+    let err = mint_core::Layout::load(&path).expect_err("layout should be rejected");
 
     assert!(
         err.to_string().contains(
@@ -143,7 +136,7 @@ length = 0x40
 field = { value = 1, type = "u8" }
 "#,
     );
-    let err = mint_core::layout::load_layout(&path).expect_err("layout should be rejected");
+    let err = mint_core::Layout::load(&path).expect_err("layout should be rejected");
 
     let message = err.to_string();
     assert!(

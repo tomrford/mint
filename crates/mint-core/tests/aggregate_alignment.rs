@@ -1,6 +1,4 @@
-use mint_core::build::{self, BlockSelector, BuildFromLayoutsRequest, ConversionMode, NamedLayout};
-use mint_core::layout;
-use std::path::PathBuf;
+use mint_core::{BuildOptions, Layout};
 
 fn layout(data: &str) -> String {
     layout_for_abi("generic-le", data)
@@ -28,18 +26,12 @@ fn build_output(data: &str) -> Vec<u8> {
 }
 
 fn build_output_for_abi(abi: &str, data: &str) -> Vec<u8> {
-    let config = layout::parse_toml_layout(&layout_for_abi(abi, data)).expect("layout parses");
-    let artifact = build::build_from_layouts(BuildFromLayoutsRequest {
-        layouts: vec![NamedLayout {
-            name: PathBuf::from("aggregate.toml"),
-            config,
-        }],
-        blocks: vec![BlockSelector::named("aggregate.toml", "block")],
-        data_source: None,
-        conversion: ConversionMode::Checked,
-        capture_values: false,
-    })
-    .expect("block builds");
+    let config =
+        Layout::parse("aggregate.toml", &layout_for_abi(abi, data)).expect("layout parses");
+    let artifact = config
+        .prepare(Some("block"))
+        .and_then(|plan| plan.build(None, BuildOptions::default()))
+        .expect("block builds");
     artifact.ranges[0].bytestream.clone()
 }
 
@@ -160,24 +152,20 @@ leaf_ref = { ref = "group.word", type = "u32" }
 
 #[test]
 fn root_tail_padding_sets_reserved_size() {
-    let config = layout::parse_toml_layout(&layout(
-        r#"
+    let config = Layout::parse(
+        "aggregate.toml",
+        &layout(
+            r#"
 word = { value = 0x44332211, type = "u32" }
 last = { value = 0x55, type = "u8" }
 "#,
-    ))
+        ),
+    )
     .expect("layout parses");
-    let artifact = build::build_from_layouts(BuildFromLayoutsRequest {
-        layouts: vec![NamedLayout {
-            name: PathBuf::from("aggregate.toml"),
-            config,
-        }],
-        blocks: vec![BlockSelector::named("aggregate.toml", "block")],
-        data_source: None,
-        conversion: ConversionMode::Checked,
-        capture_values: false,
-    })
-    .expect("build succeeds");
+    let artifact = config
+        .prepare(Some("block"))
+        .and_then(|plan| plan.build(None, BuildOptions::default()))
+        .expect("build succeeds");
 
     assert_eq!(artifact.stats.block_stats[0].layout_stats.reserved_size, 8);
     assert_eq!(

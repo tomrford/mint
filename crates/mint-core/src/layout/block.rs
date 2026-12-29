@@ -5,17 +5,19 @@ use super::record::{Instance, Types};
 use super::settings::MintConfig;
 use super::value::{DataValue, ValueSource};
 use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
 
-/// An immutable definition parsed from TOML. Use [`crate::inspect::layout`]
-/// to inspect resolved fields, or [`crate::build::PreparedBuild`] to reuse a
+/// An immutable definition parsed from TOML. Use [`Layout::inspect`]
+/// to inspect resolved fields, or [`crate::PreparedBuild`] to reuse a
 /// selection across builds with different input values.
 #[derive(Debug)]
 pub struct Layout {
+    pub(super) name: PathBuf,
     pub(crate) mint: MintConfig,
     pub(super) blocks: IndexMap<String, Block>,
 }
@@ -116,7 +118,7 @@ impl<'de> Deserialize<'de> for RawLayout {
 }
 
 impl Layout {
-    pub(super) fn parse(text: &str) -> Result<Self, String> {
+    pub(super) fn parse_toml(name: &Path, text: &str) -> Result<Self, String> {
         let raw: RawLayout = toml::from_str(text).map_err(|e| e.to_string())?;
         let mint = raw.mint;
         let mut blocks = IndexMap::with_capacity(raw.blocks.len());
@@ -137,7 +139,11 @@ impl Layout {
                 },
             );
         }
-        let config = Layout { mint, blocks };
+        let config = Layout {
+            name: name.to_owned(),
+            mint,
+            blocks,
+        };
         if let Some(key) = config
             .mint
             .consts

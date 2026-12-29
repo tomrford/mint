@@ -1,4 +1,4 @@
-use mint_core::output::error::OutputError;
+use mint_core::error::OutputError;
 use same_file::Handle;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};

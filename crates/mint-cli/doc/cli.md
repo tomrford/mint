@@ -25,6 +25,8 @@ The block length is the allocation. The **reserved** size is the size of the roo
 
 `--export-json` writes the values each block used, nested by layout file, block and field path. Numeric scalars, arrays, matrices and bitmap fields show the values after [conversion](layout.md#value-conversion). For example, `1.3` stored as `uq8.8` appears as `1.30078125`, and `3.3` stored as `f32` appears as `3.299999952316284`. Generated fields show their computed values.
 
+Keep the original inputs to repeat a build. For example, `limit = { type = "u16", name = "Voltage limit" }` reads `"Voltage limit"` from the selected variant and writes `"limit"` under the block in the report.
+
 Integer fields retain their full precision in the JSON file. A JavaScript reader may round large integers. If a fractional fixed-point value cannot fit exactly in an `f64`, Mint writes it as a decimal string. This can happen when `--lenient` saturates a 64-bit field such as `uq0.64` just below 1.
 
 Bitmap keys use source names or `reserved_<bit offset>_<bits>` for literals. When a key repeats, the later sub-field uses `bits_<bit offset>_<bits>`, with underscores appended as needed to make it unique.

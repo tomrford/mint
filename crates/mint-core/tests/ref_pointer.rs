@@ -1,4 +1,4 @@
-use mint_core::build::ConversionMode;
+use mint_core::ConversionMode;
 
 #[path = "common/mod.rs"]
 mod common;

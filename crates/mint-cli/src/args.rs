@@ -4,8 +4,8 @@ use crate::output_args::OutputArgs;
 
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args as ClapArgs, Parser, Subcommand, ValueEnum};
-use mint_core::build::BlockSelector;
-use mint_core::layout::abi::Abi;
+use mint_core::BlockSelector;
+use mint_core::abi::Abi;
 use std::path::PathBuf;
 
 pub const GUIDE_TEXT: &str = include_str!("../skill/mint/SKILL.md");

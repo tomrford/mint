@@ -3,7 +3,7 @@
 #[path = "common/mod.rs"]
 mod common;
 
-use mint_core::build::ConversionMode;
+use mint_core::ConversionMode;
 use mint_core::data::{ExcelDataSource, ExcelDataSourceOptions};
 
 #[test]

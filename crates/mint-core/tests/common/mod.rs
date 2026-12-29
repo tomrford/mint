@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use mint_core::build::{self, BlockSelector, BuildRequest, ConversionMode};
 use mint_core::data::DataSource;
+use mint_core::{BuildOptions, ConversionMode, Layout};
 
 static UNIQUE_FILE_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -40,12 +40,14 @@ pub fn build_block(
     data_source: Option<&dyn DataSource>,
 ) -> Result<Vec<u8>, mint_core::error::MintError> {
     let layout_path = layout_path.as_ref();
-    let artifact = build::build(BuildRequest {
-        blocks: vec![BlockSelector::named(layout_path, block_name)],
+    let layout = Layout::load(layout_path)?;
+    let artifact = layout.prepare(Some(block_name))?.build(
         data_source,
-        conversion,
-        capture_values: false,
-    })?;
+        BuildOptions {
+            conversion,
+            capture_values: false,
+        },
+    )?;
     let bytestream = artifact
         .ranges
         .into_iter()
@@ -61,12 +63,14 @@ pub fn build_block_with_values(
     conversion: ConversionMode,
 ) -> Result<(Vec<u8>, serde_json::Value), mint_core::error::MintError> {
     let layout_path = layout_path.as_ref();
-    let artifact = build::build(BuildRequest {
-        blocks: vec![BlockSelector::named(layout_path, block_name)],
-        data_source: None,
-        conversion,
-        capture_values: true,
-    })?;
+    let layout = Layout::load(layout_path)?;
+    let artifact = layout.prepare(Some(block_name))?.build(
+        None,
+        BuildOptions {
+            conversion,
+            capture_values: true,
+        },
+    )?;
     let bytestream = artifact
         .ranges
         .into_iter()

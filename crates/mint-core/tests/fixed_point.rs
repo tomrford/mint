@@ -1,5 +1,5 @@
-use mint_core::build::{self, BlockSelector, BuildRequest, ConversionMode};
 use mint_core::data::JsonDataSource;
+use mint_core::{BuildOptions, ConversionMode, Layout};
 
 #[path = "common/mod.rs"]
 mod common;
@@ -173,18 +173,19 @@ samples = { value = [0.5, 1.0], type = "uq8.8[2]" }
     let ds = JsonDataSource::from_str(r#"{"Default":{"Phase":0.25}}"#, &variants)
         .expect("datasource loads");
 
-    let artifact = build::build(BuildRequest {
-        blocks: vec![BlockSelector::all(layout_path)],
-        data_source: Some(&ds),
-        conversion: ConversionMode::Strict,
-        capture_values: true,
-    })
-    .expect("build should succeed");
-    let report = mint_core::output::report::render_used_values_json(
-        &artifact.used_values.expect("used values"),
-    )
-    .expect("render json report");
-    let json: serde_json::Value = serde_json::from_str(&report).expect("parse json report");
+    let artifact = Layout::load(layout_path)
+        .unwrap()
+        .prepare(None)
+        .unwrap()
+        .build(
+            Some(&ds),
+            BuildOptions {
+                conversion: ConversionMode::Strict,
+                capture_values: true,
+            },
+        )
+        .expect("build should succeed");
+    let json = artifact.used_values.expect("used values");
     assert_eq!(json[&layout_key]["config"]["ratio"].as_f64(), Some(1.5));
     assert_eq!(json[&layout_key]["config"]["phase"].as_f64(), Some(0.25));
     assert_eq!(

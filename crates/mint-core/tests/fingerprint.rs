@@ -1,14 +1,11 @@
-use mint_core::build::{BlockSelector, BuildFromLayoutsRequest, ConversionMode, NamedLayout};
-use mint_core::fingerprint;
-use mint_core::layout;
-use std::path::PathBuf;
+use mint_core::{BuildOptions, Layout};
 
 #[path = "common/mod.rs"]
 mod common;
 
 fn fingerprint_of(source: &str) -> u64 {
-    let config = layout::parse_toml_layout(source).expect("layout parses");
-    fingerprint::calculate(&config).expect("fingerprint calculates")[0].value
+    let config = Layout::parse("fingerprints.toml", source).expect("layout parses");
+    config.fingerprints(None).expect("fingerprint calculates")[0].value
 }
 
 fn layout_with(data: &str) -> String {
@@ -199,21 +196,22 @@ length = 0x20
 config_schema = { fingerprint = "config", type = "u64" }
 manifest_schema = { fingerprint = true, type = "u64" }
 "#;
-    let config = layout::parse_toml_layout(source).expect("layout parses");
+    let config = Layout::parse("fingerprints.toml", source).expect("layout parses");
     let config_fingerprint = 0xA5833E1FC2507C0Eu64;
     let manifest_fingerprint = 0x06EB269D7E8A1153u64;
 
-    let artifact = mint_core::build::build_from_layouts(BuildFromLayoutsRequest {
-        layouts: vec![NamedLayout {
-            name: PathBuf::from("fingerprints.toml"),
-            config,
-        }],
-        blocks: vec![BlockSelector::all("fingerprints.toml")],
-        data_source: None,
-        conversion: ConversionMode::Checked,
-        capture_values: true,
-    })
-    .expect("build succeeds");
+    let artifact = config
+        .prepare(None)
+        .and_then(|plan| {
+            plan.build(
+                None,
+                BuildOptions {
+                    capture_values: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .expect("build succeeds");
 
     assert_eq!(
         &artifact.ranges[0].bytestream[..8],
@@ -236,9 +234,10 @@ manifest_schema = { fingerprint = true, type = "u64" }
 
 #[test]
 fn fingerprint_targets_are_validated_at_parse_time() {
-    let error = layout::parse_toml_layout(&layout_with(
-        "schema = { fingerprint = false, type = \"u64\" }",
-    ))
+    let error = Layout::parse(
+        "fingerprints.toml",
+        &layout_with("schema = { fingerprint = false, type = \"u64\" }"),
+    )
     .expect_err("false target fails to parse");
     assert!(
         error
@@ -247,9 +246,10 @@ fn fingerprint_targets_are_validated_at_parse_time() {
         "unexpected error: {error}"
     );
 
-    let error = layout::parse_toml_layout(&layout_with(
-        "schema = { fingerprint = \"\", type = \"u64\" }",
-    ))
+    let error = Layout::parse(
+        "fingerprints.toml",
+        &layout_with("schema = { fingerprint = \"\", type = \"u64\" }"),
+    )
     .expect_err("empty target fails to parse");
     assert!(
         error
@@ -287,34 +287,21 @@ length = 0x20
 [bad.data]
 pointer = { ref = "missing", type = "u32" }
 "#;
-    let config = layout::parse_toml_layout(source).expect("layout parses");
-    fingerprint::calculate(&config).expect_err("whole-file calculation rejects the bad ref");
+    let config = Layout::parse("siblings.toml", source).expect("layout parses");
+    config
+        .fingerprints(None)
+        .expect_err("whole-file calculation rejects the bad ref");
 
-    let artifact = mint_core::build::build_from_layouts(BuildFromLayoutsRequest {
-        layouts: vec![NamedLayout {
-            name: PathBuf::from("siblings.toml"),
-            config,
-        }],
-        blocks: vec![BlockSelector::named("siblings.toml", "good")],
-        data_source: None,
-        conversion: ConversionMode::Checked,
-        capture_values: false,
-    })
-    .expect("selected block builds without touching the invalid sibling");
+    let artifact = config
+        .prepare(Some("good"))
+        .and_then(|plan| plan.build(None, BuildOptions::default()))
+        .expect("selected block builds without touching the invalid sibling");
     assert_eq!(artifact.ranges.len(), 1);
 
-    let config = layout::parse_toml_layout(source).expect("layout reparses");
-    let error = mint_core::build::build_from_layouts(BuildFromLayoutsRequest {
-        layouts: vec![NamedLayout {
-            name: PathBuf::from("siblings.toml"),
-            config,
-        }],
-        blocks: vec![BlockSelector::named("siblings.toml", "dependent")],
-        data_source: None,
-        conversion: ConversionMode::Checked,
-        capture_values: false,
-    })
-    .expect_err("selected block fails when the invalid sibling is its fingerprint target");
+    let error = config
+        .prepare(Some("dependent"))
+        .and_then(|plan| plan.build(None, BuildOptions::default()))
+        .expect_err("selected block fails when the invalid sibling is its fingerprint target");
     let message = common::error_chain(&error);
     assert!(
         message.contains("ref target 'missing' not found in block"),
@@ -324,7 +311,8 @@ pointer = { ref = "missing", type = "u32" }
 
 #[test]
 fn fingerprint_static_range_accepts_the_last_address() {
-    let config = layout::parse_toml_layout(
+    let config = Layout::parse(
+        "test.toml",
         r#"
 [mint]
 abi = "generic-le"
@@ -337,29 +325,34 @@ value = { value = 1, type = "u8" }
     )
     .expect("layout parses");
 
-    fingerprint::calculate_block(&config, "block").expect("last address is valid");
+    config
+        .fingerprints(Some("block"))
+        .expect("last address is valid");
 }
 
 #[test]
 fn fingerprint_fields_reject_invalid_storage_and_unknown_blocks() {
-    let wrong_type = layout::parse_toml_layout(&layout_with(
-        "schema = { fingerprint = true, type = \"u32\" }",
-    ))
+    let wrong_type = Layout::parse(
+        "test.toml",
+        &layout_with("schema = { fingerprint = true, type = \"u32\" }"),
+    )
     .expect("layout parses");
-    let error = fingerprint::calculate(&wrong_type).expect_err("wrong type fails");
+    let error = wrong_type.fingerprints(None).expect_err("wrong type fails");
     assert!(error.to_string().contains("Fingerprint type must be u64"));
 
-    let unknown = layout::parse_toml_layout(&layout_with(
-        "schema = { fingerprint = \"missing\", type = \"u64\" }",
-    ))
+    let unknown = Layout::parse(
+        "test.toml",
+        &layout_with("schema = { fingerprint = \"missing\", type = \"u64\" }"),
+    )
     .expect("layout parses");
-    let error = fingerprint::calculate(&unknown).expect_err("unknown block fails");
+    let error = unknown.fingerprints(None).expect_err("unknown block fails");
     assert!(error.to_string().contains("fingerprint target 'missing'"));
 }
 
 #[test]
 fn fingerprint_only_targets_obey_the_resolved_size_limit() {
-    let config = layout::parse_toml_layout(
+    let config = Layout::parse(
+        "test.toml",
         r#"
 [mint]
 abi = "generic-le"
@@ -376,7 +369,7 @@ schema = { fingerprint = "large", type = "u64" }
 "#,
     )
     .unwrap();
-    let error = fingerprint::calculate_block(&config, "small").unwrap_err();
+    let error = config.fingerprints(Some("small")).unwrap_err();
     assert!(
         error.to_string().contains("materialized block limit"),
         "{error}"
@@ -384,24 +377,25 @@ schema = { fingerprint = "large", type = "u64" }
 }
 
 #[test]
-fn fingerprint_load_rejects_empty_layout_files() {
-    use mint_core::layout::error::LayoutError;
+fn fingerprints_require_at_least_one_selected_block() {
+    use mint_core::error::LayoutError;
 
     let toml = "[mint]\nabi = \"generic-le\"\n";
-    let config = layout::parse_toml_layout(toml).expect("empty layout parses");
-    assert!(
-        fingerprint::calculate(&config)
-            .expect("in-memory calculation handles empty layouts")
-            .is_empty()
-    );
+    let config = Layout::parse("test.toml", toml).expect("empty layout parses");
+    assert_eq!(config.block_names().count(), 0);
+    assert!(matches!(
+        config.fingerprints(None),
+        Err(LayoutError::NoBlocksProvided)
+    ));
 
     let path = common::write_layout_file("empty_fingerprint_layout", toml);
+    let loaded = Layout::load(&path).unwrap();
     assert!(matches!(
-        fingerprint::load(&BlockSelector::all(&path)),
+        loaded.fingerprints(None),
         Err(LayoutError::NoBlocksProvided)
     ));
     assert!(matches!(
-        fingerprint::load(&BlockSelector::named(&path, "missing")),
+        loaded.fingerprints(Some("missing")),
         Err(LayoutError::BlockNotFound(_))
     ));
 }

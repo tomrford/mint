@@ -2,24 +2,36 @@ use super::block::{Block, Layout};
 use super::error::LayoutError;
 use super::fingerprint::fingerprint;
 use super::resolved::{PlannedBlock, ResolvedLayout, StagedBlock};
+use crate::{PreparedBuild, error::MintError};
 use indexmap::IndexMap;
 use indexmap::map::Slice;
 use rayon::prelude::*;
 use std::collections::{HashMap, hash_map::Entry};
 use std::path::{Path, PathBuf};
 
-pub(crate) enum SelectionError {
-    Layout(LayoutError),
-    InBlock {
-        block: String,
-        layout_file: String,
-        source: Box<LayoutError>,
-    },
+#[derive(Clone, Copy)]
+pub(crate) enum Operation {
+    Build,
+    Header,
 }
 
-impl From<LayoutError> for SelectionError {
-    fn from(error: LayoutError) -> Self {
-        Self::Layout(error)
+impl Operation {
+    pub(crate) fn error(self, path: &Path, block: &str, error: impl Into<MintError>) -> MintError {
+        let block_name = block.to_owned();
+        let layout_file = path.display().to_string();
+        let source = Box::new(error.into());
+        match self {
+            Self::Build => MintError::InBlock {
+                block_name,
+                layout_file,
+                source,
+            },
+            Self::Header => MintError::InHeaderBlock {
+                block_name,
+                layout_file,
+                source,
+            },
+        }
     }
 }
 
@@ -43,28 +55,25 @@ impl BlockSelector {
             block: Some(block.as_ref().to_owned()),
         }
     }
-
-    pub fn display_name(&self) -> String {
-        match &self.block {
-            Some(block) => format!("{}#{}", self.layout.display(), block),
-            None => self.layout.display().to_string(),
-        }
-    }
 }
 
 #[derive(Debug)]
-pub struct NamedLayout {
-    pub name: PathBuf,
-    pub config: Layout,
+enum Layouts<'a> {
+    Files(Vec<Layout>),
+    Parsed(&'a [Layout]),
 }
 
-pub(crate) struct FileSelection<'a> {
-    layouts: Vec<NamedLayout>,
-    selectors: Vec<(usize, Option<&'a str>)>,
+/// An ordered selection of blocks from one or more layouts. The first
+/// occurrence of each block determines its position in the output.
+#[derive(Debug)]
+pub struct Selection<'a> {
+    layouts: Layouts<'a>,
+    selectors: Vec<(usize, Option<String>)>,
 }
 
-impl<'a> FileSelection<'a> {
-    pub(crate) fn load(selectors: &'a [BlockSelector]) -> Result<Self, LayoutError> {
+impl Selection<'static> {
+    /// Read each distinct file once. Equivalent paths share the first supplied name.
+    pub fn load(selectors: &[BlockSelector]) -> Result<Self, LayoutError> {
         let mut paths = HashMap::new();
         let mut files = IndexMap::new();
         let selectors = selectors
@@ -85,45 +94,34 @@ impl<'a> FileSelection<'a> {
                         *entry.insert(index)
                     }
                 };
-                Ok((index, selector.block.as_deref()))
+                Ok((index, selector.block.clone()))
             })
             .collect::<Result<_, LayoutError>>()?;
         let paths = files.into_values().collect::<Vec<_>>();
         let layouts = paths
             .into_par_iter()
-            .map(|path| {
-                super::load_layout(path).map(|config| NamedLayout {
-                    name: path.clone(),
-                    config,
-                })
-            })
+            .map(Layout::load)
             .collect::<Result<_, _>>()?;
-        Ok(Self { layouts, selectors })
-    }
-
-    pub(crate) fn prepare(&self) -> Result<PreparedSelection<'_>, SelectionError> {
-        PreparedSelection::new(&self.layouts, &self.selectors)
+        Ok(Self {
+            layouts: Layouts::Files(layouts),
+            selectors,
+        })
     }
 }
 
-pub(crate) struct PreparedSelection<'a> {
-    groups: Vec<(&'a Path, PlannedLayout<'a>)>,
-    order: Vec<(usize, usize)>,
-}
-
-impl<'a> PreparedSelection<'a> {
-    pub(crate) fn named(
-        layouts: &'a [NamedLayout],
+impl<'a> Selection<'a> {
+    /// Select blocks by the names given to [`Layout::parse`], without filesystem access.
+    pub fn from_layouts(
+        layouts: &'a [Layout],
         selectors: &[BlockSelector],
-    ) -> Result<Self, SelectionError> {
+    ) -> Result<Self, LayoutError> {
         let mut indexed = HashMap::new();
         for (index, layout) in layouts.iter().enumerate() {
             if indexed.insert(&layout.name, index).is_some() {
                 return Err(LayoutError::FileError(format!(
                     "duplicate layout name '{}'",
                     layout.name.display()
-                ))
-                .into());
+                )));
             }
         }
         let selectors = selectors
@@ -141,21 +139,74 @@ impl<'a> PreparedSelection<'a> {
                         available.join(", ")
                     ))
                 })?;
-                Ok((index, selector.block.as_deref()))
+                Ok((index, selector.block.clone()))
             })
-            .collect::<Result<Vec<_>, LayoutError>>()?;
-        Self::new(layouts, &selectors)
+            .collect::<Result<_, LayoutError>>()?;
+        Ok(Self {
+            layouts: Layouts::Parsed(layouts),
+            selectors,
+        })
     }
 
-    fn new(
-        layouts: &'a [NamedLayout],
-        selectors: &[(usize, Option<&str>)],
-    ) -> Result<Self, SelectionError> {
+    fn resolve(&self, operation: Operation) -> Result<PreparedSelection<'_>, MintError> {
+        PreparedSelection::new(
+            operation,
+            match &self.layouts {
+                Layouts::Files(files) => files,
+                Layouts::Parsed(layouts) => layouts,
+            },
+            self.selectors.iter().map(|(i, b)| (*i, b.as_deref())),
+        )
+    }
+
+    /// Validate all selected allocations before loading any data.
+    pub fn prepare(&self) -> Result<PreparedBuild<'_>, MintError> {
+        PreparedBuild::from_selection(self.resolve(Operation::Build)?)
+    }
+
+    /// Generate a combined header, even when blocks share address ranges.
+    pub fn header(&self) -> Result<String, MintError> {
+        crate::header::generate_prepared(&self.resolve(Operation::Header)?)
+    }
+}
+
+impl Layout {
+    fn resolve(
+        &self,
+        operation: Operation,
+        block: Option<&str>,
+    ) -> Result<PreparedSelection<'_>, MintError> {
+        PreparedSelection::new(operation, std::slice::from_ref(self), [(0, block)])
+    }
+
+    /// Prepare one block or, with `None`, all blocks in declaration order.
+    /// Checks allocations before any input data is needed.
+    pub fn prepare(&self, block: Option<&str>) -> Result<PreparedBuild<'_>, MintError> {
+        PreparedBuild::from_selection(self.resolve(Operation::Build, block)?)
+    }
+
+    /// Generate a C11 header for one or all blocks without checking for overlapping allocations.
+    pub fn header(&self, block: Option<&str>) -> Result<String, MintError> {
+        crate::header::generate_prepared(&self.resolve(Operation::Header, block)?)
+    }
+}
+
+pub(crate) struct PreparedSelection<'a> {
+    groups: Vec<PlannedLayout<'a>>,
+    order: Vec<(usize, usize)>,
+}
+
+impl<'a> PreparedSelection<'a> {
+    fn new<'s>(
+        operation: Operation,
+        layouts: &'a [Layout],
+        selectors: impl IntoIterator<Item = (usize, Option<&'s str>)>,
+    ) -> Result<Self, MintError> {
         let mut roots = vec![IndexMap::new(); layouts.len()];
         let mut order = Vec::new();
-        for &(index, name) in selectors {
+        for (index, name) in selectors {
             let layout = &layouts[index];
-            for (name, block) in select_blocks(&layout.config, name, Some(&layout.name))? {
+            for (name, block) in select_blocks(layout, name)? {
                 let (block_index, previous) = roots[index].insert_full(name.as_str(), block);
                 if previous.is_none() {
                     order.push((index, block_index));
@@ -169,17 +220,12 @@ impl<'a> PreparedSelection<'a> {
             .par_iter()
             .zip(roots)
             .map(|(layout, roots)| {
-                let path = &layout.name;
-                plan_layout(&layout.config, roots)
-                    .map(|plan| (path.as_path(), plan))
-                    .map_err(|error| match error {
-                        LayoutError::InBlock { block, source } => SelectionError::InBlock {
-                            block,
-                            layout_file: path.display().to_string(),
-                            source,
-                        },
-                        error => SelectionError::Layout(error),
-                    })
+                plan_layout(layout, roots).map_err(|error| match error {
+                    LayoutError::InBlock { block, source } => {
+                        operation.error(layout.name(), &block, *source)
+                    }
+                    error => error.into(),
+                })
             })
             .collect::<Result<_, _>>()?;
         Ok(Self { groups, order })
@@ -203,54 +249,34 @@ impl PreparedSelection<'_> {
     }
 
     fn selected(&self, (index, block_index): (usize, usize)) -> SelectedBlock<'_> {
-        let (path, layout) = &self.groups[index];
+        let layout = &self.groups[index];
         let Some((&name, plan)) = layout.blocks.get_index(block_index) else {
             unreachable!("preparation preserves the selected indices");
         };
         SelectedBlock {
             name,
-            path,
+            path: layout.config.name(),
             plan,
             layout,
         }
     }
 }
 
-pub(crate) fn select_block<'a>(
-    config: &'a Layout,
-    name: &str,
-    path: Option<&Path>,
-) -> Result<(&'a str, &'a Block), LayoutError> {
-    config
-        .blocks
-        .get_key_value(name)
-        .map(|(key, block)| (key.as_str(), block))
-        .ok_or_else(|| block_not_found(config, name, path))
-}
-
 pub(crate) fn select_blocks<'a>(
-    config: &'a Layout,
+    layout: &'a Layout,
     name: Option<&str>,
-    path: Option<&Path>,
 ) -> Result<&'a Slice<String, Block>, LayoutError> {
     let Some(name) = name else {
-        return Ok(config.blocks.as_slice());
+        return Ok(layout.blocks.as_slice());
     };
-    let index = config
-        .blocks
-        .get_index_of(name)
-        .ok_or_else(|| block_not_found(config, name, path))?;
-    Ok(&config.blocks[index..=index])
-}
-
-fn block_not_found(config: &Layout, name: &str, path: Option<&Path>) -> LayoutError {
-    let origin = path
-        .map(|path| format!(" in '{}'", path.display()))
-        .unwrap_or_default();
-    LayoutError::BlockNotFound(format!(
-        "'{name}'{origin}. Available blocks: {}",
-        block_names(config)
-    ))
+    let index = layout.blocks.get_index_of(name).ok_or_else(|| {
+        LayoutError::BlockNotFound(format!(
+            "'{name}' in '{}'. Available blocks: {}",
+            layout.name.display(),
+            block_names(layout)
+        ))
+    })?;
+    Ok(&layout.blocks[index..=index])
 }
 
 pub(crate) struct PlannedLayout<'a> {
@@ -368,12 +394,7 @@ pub(crate) fn calculate_fingerprints<'a>(
 }
 
 fn block_names(config: &Layout) -> String {
-    config
-        .blocks
-        .keys()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join(", ")
+    config.block_names().collect::<Vec<_>>().join(", ")
 }
 
 fn in_block(block: &str, source: LayoutError) -> LayoutError {

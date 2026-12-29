@@ -1,5 +1,5 @@
 //! Inspect resolved storage and parameter uses without loading any data.
-pub use crate::build::LayoutStats;
+use crate::build::LayoutStats;
 use crate::layout::Layout;
 use crate::layout::abi::{Abi, ScalarAbi};
 pub use crate::layout::entry::LeafDimensions as Dimensions;
@@ -11,9 +11,11 @@ use crate::layout::scalar_type::ScalarType;
 use crate::layout::selection::{plan_layout, select_blocks};
 use crate::layout::value::InputValue;
 use std::borrow::Cow;
+use std::path::Path;
 
 #[derive(Debug)]
 pub struct BlockLayout<'a> {
+    pub layout: &'a Path,
     pub name: &'a str,
     pub abi: Abi,
     /// Start address in target address units.
@@ -86,31 +88,35 @@ pub struct BitField<'a> {
     pub input: Option<&'a str>,
 }
 
-/// Inspect one block, or all blocks in declaration order. Performs the same
-/// layout resolution and binding as header generation without requiring a data source.
-pub fn layout<'a>(
-    config: &'a Layout,
-    block: Option<&str>,
-) -> Result<Vec<BlockLayout<'a>>, LayoutError> {
-    let roots = select_blocks(config, block, None)?;
-    if roots.is_empty() {
-        return Err(LayoutError::NoBlocksProvided);
+impl Layout {
+    /// Inspect one block, or all blocks in declaration order. Performs the same
+    /// layout resolution and binding as header generation without requiring a data source.
+    pub fn inspect(&self, block: Option<&str>) -> Result<Vec<BlockLayout<'_>>, LayoutError> {
+        let roots = select_blocks(self, block)?;
+        if roots.is_empty() {
+            return Err(LayoutError::NoBlocksProvided);
+        }
+        let planned = plan_layout(
+            self,
+            roots.iter().map(|(name, block)| (name.as_str(), block)),
+        )?;
+        Ok(planned
+            .blocks
+            .iter()
+            .map(|(name, plan)| describe(self.name(), name, plan))
+            .collect())
     }
-    let planned = plan_layout(
-        config,
-        roots.iter().map(|(name, block)| (name.as_str(), block)),
-    )?;
-    Ok(planned
-        .blocks
-        .iter()
-        .map(|(name, plan)| describe(name, plan))
-        .collect())
 }
 
-pub(crate) fn describe<'a>(name: &'a str, plan: &PlannedBlock<'a>) -> BlockLayout<'a> {
+pub(crate) fn describe<'a>(
+    layout: &'a Path,
+    name: &'a str,
+    plan: &PlannedBlock<'a>,
+) -> BlockLayout<'a> {
     let mut fields = Vec::new();
     collect(&plan.root, &mut Vec::new(), &mut fields);
     BlockLayout {
+        layout,
         name,
         abi: plan.abi,
         start_address: plan.block.header.start_address,

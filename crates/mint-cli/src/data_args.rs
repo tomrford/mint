@@ -1,7 +1,6 @@
 use clap::Args;
-use mint_core::data::{
-    DataSource, ExcelDataSource, ExcelDataSourceOptions, JsonDataSource, error::DataError,
-};
+use mint_core::data::{DataSource, ExcelDataSource, ExcelDataSourceOptions, JsonDataSource};
+use mint_core::error::DataError;
 use std::path::Path;
 
 #[derive(Args, Debug, Clone, Default)]

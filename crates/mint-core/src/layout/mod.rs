@@ -21,38 +21,43 @@ use error::LayoutError;
 use std::path::Path;
 
 /// Largest resolved block payload Mint materializes in octets.
-pub const MAX_RESOLVED_BLOCK_SIZE: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_RESOLVED_BLOCK_SIZE: usize = 256 * 1024 * 1024;
 
-pub fn load_layout(filename: impl AsRef<Path>) -> Result<Layout, LayoutError> {
-    let filename = filename.as_ref();
-    let text = std::fs::read_to_string(filename).map_err(|error| {
-        LayoutError::FileError(format!(
-            "failed to read file {}: {error}",
-            filename.display()
-        ))
-    })?;
-
-    let ext = filename
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    match ext.as_str() {
-        "toml" => parse_toml_layout_with_context(&text, &format!("file {}", filename.display())),
-        _ => Err(LayoutError::FileError(
-            "Unsupported layout file format; use .toml".to_owned(),
-        )),
+impl Layout {
+    /// Parse TOML in memory. The name identifies this layout in selectors,
+    /// diagnostics and applied values. It need not exist on disk.
+    pub fn parse(name: impl AsRef<Path>, text: &str) -> Result<Self, LayoutError> {
+        let name = name.as_ref();
+        Self::parse_toml(name, text).map_err(|e| {
+            LayoutError::FileError(format!("failed to parse file {}: {e}", name.display()))
+        })
     }
-}
 
-pub fn parse_toml_layout(text: &str) -> Result<Layout, LayoutError> {
-    parse_toml_layout_with_context(text, "TOML layout")
-}
+    /// Load a TOML file using the supplied path as its name.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, LayoutError> {
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path).map_err(|error| {
+            LayoutError::FileError(format!("failed to read file {}: {error}", path.display()))
+        })?;
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        {
+            return Err(LayoutError::FileError(
+                "Unsupported layout file format; use .toml".to_owned(),
+            ));
+        }
+        Self::parse(path, &text)
+    }
 
-fn parse_toml_layout_with_context(text: &str, context: &str) -> Result<Layout, LayoutError> {
-    Layout::parse(text)
-        .map_err(|e| LayoutError::FileError(format!("failed to parse {}: {}", context, e)))
+    pub fn name(&self) -> &Path {
+        &self.name
+    }
+
+    /// Discover blocks in declaration order without resolving their dependencies.
+    pub fn block_names(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.blocks.keys().map(String::as_str)
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]

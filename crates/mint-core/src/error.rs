@@ -1,8 +1,8 @@
 use thiserror::Error;
 
-use crate::data::error::DataError;
-use crate::layout::error::LayoutError;
-use crate::output::error::OutputError;
+pub use crate::data::error::DataError;
+pub use crate::layout::error::LayoutError;
+pub use crate::output::error::OutputError;
 
 #[derive(Debug, Error)]
 #[non_exhaustive]

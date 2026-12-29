@@ -1,17 +1,21 @@
 #[path = "common/mod.rs"]
 mod common;
 
-use mint_core::build::{BlockSelector, ConversionMode};
+use mint_core::{BlockSelector, ConversionMode};
+
+fn selected_header(blocks: &[BlockSelector]) -> Result<String, mint_core::error::MintError> {
+    mint_core::Selection::load(blocks)?.header()
+}
 
 fn generate(name: &str, layout: &str, blocks: impl FnOnce(&str) -> Vec<BlockSelector>) -> String {
     let path = common::write_layout_file(name, layout);
-    mint_core::header::generate(&blocks(&path)).expect("header generates")
+    selected_header(&blocks(&path)).expect("header generates")
 }
 
 fn error(name: &str, layout: &str) -> String {
     let path = common::write_layout_file(name, layout);
-    let error = mint_core::header::generate(&[BlockSelector::all(path)])
-        .expect_err("header generation should fail");
+    let error =
+        selected_header(&[BlockSelector::all(path)]).expect_err("header generation should fail");
     common::error_chain(&error)
 }
 
@@ -34,7 +38,7 @@ value = {{ value = 42, type = "u32" }}
 #[test]
 fn header_includes_default_replace_and_suppress_without_changing_layout() {
     let default_path = common::write_layout_file("default-includes", &include_layout("block", ""));
-    let default_header = mint_core::header::generate(&[BlockSelector::all(&default_path)]).unwrap();
+    let default_header = selected_header(&[BlockSelector::all(&default_path)]).unwrap();
     let default_bytes =
         common::build_block(&default_path, "block", ConversionMode::Checked, None).unwrap();
 
@@ -65,7 +69,7 @@ fn header_includes_default_replace_and_suppress_without_changing_layout() {
         ("[mint.header]\nincludes = []", vec![]),
     ] {
         let path = common::write_layout_file("includes", &include_layout("block", settings));
-        let header = mint_core::header::generate(&[BlockSelector::all(&path)]).unwrap();
+        let header = selected_header(&[BlockSelector::all(&path)]).unwrap();
         assert_eq!(
             header
                 .lines()
@@ -158,7 +162,7 @@ fn combined_layouts_require_identical_effective_include_lists() {
             common::write_layout_file("first-includes", &include_layout("first", first));
         let second_path =
             common::write_layout_file("second-includes", &include_layout("second", second));
-        let result = mint_core::header::generate(&[
+        let result = selected_header(&[
             BlockSelector::all(&first_path),
             BlockSelector::all(&second_path),
         ]);
@@ -330,8 +334,8 @@ value = { value = 3, type = "u8" }
         BlockSelector::named(&path, "second"),
         BlockSelector::named(&path, "first"),
     ];
-    let first = mint_core::header::generate(&selectors).expect("header generates");
-    let second = mint_core::header::generate(&selectors).expect("header regenerates");
+    let first = selected_header(&selectors).expect("header generates");
+    let second = selected_header(&selectors).expect("header regenerates");
 
     assert_eq!(first, second);
     assert!(first.contains("#define FIRST_START_ADDRESS 0x0u"));
@@ -494,17 +498,15 @@ value = {{ value = 2, type = "u16" }}
     let c28x = layout("c28x", "ti-c28x-eabi");
 
     for (first, second) in [(&generic, &tricore), (&tricore, &c28x)] {
-        let err =
-            mint_core::header::generate(&[BlockSelector::all(first), BlockSelector::all(second)])
-                .expect_err("incompatible ABIs should be rejected in one header");
+        let err = selected_header(&[BlockSelector::all(first), BlockSelector::all(second)])
+            .expect_err("incompatible ABIs should be rejected in one header");
         assert!(
             common::error_chain(&err).contains("cannot combine incompatible ABIs in one header"),
             "{err}"
         );
     }
 
-    let header =
-        mint_core::header::generate(&[BlockSelector::all(generic), BlockSelector::all(arm)])
-            .expect("ABIs sharing layout family and address-unit width combine cleanly");
+    let header = selected_header(&[BlockSelector::all(generic), BlockSelector::all(arm)])
+        .expect("ABIs sharing layout family and address-unit width combine cleanly");
     assert!(header.contains("} generic_t;") && header.contains("} arm_t;"));
 }

@@ -1,4 +1,4 @@
-use mint_core::build::ConversionMode;
+use mint_core::ConversionMode;
 use mint_core::data::{DataSource, JsonDataSource};
 use mint_core::error::MintError;
 
@@ -184,7 +184,7 @@ fn strict_accepts_json_round_tripped_from_a_browser_float32() {
 
 #[test]
 fn captured_values_follow_the_encoded_scalars_arrays_and_matrices() {
-    use mint_core::build::{self, BlockSelector, BuildRequest};
+    use mint_core::BuildOptions;
     let path = common::write_layout_file(
         "applied",
         r#"
@@ -204,13 +204,18 @@ grid = { type = "uq8.8[1][2]" }
         &["Default".to_owned()],
     )
     .unwrap();
-    let artifact = build::build(BuildRequest {
-        blocks: vec![BlockSelector::all(&path)],
-        data_source: Some(&source),
-        conversion: ConversionMode::Checked,
-        capture_values: true,
-    })
-    .unwrap();
+    let artifact = mint_core::Layout::load(&path)
+        .unwrap()
+        .prepare(None)
+        .unwrap()
+        .build(
+            Some(&source),
+            BuildOptions {
+                conversion: ConversionMode::Checked,
+                capture_values: true,
+            },
+        )
+        .unwrap();
     assert_eq!(
         artifact.ranges[0].bytestream,
         [

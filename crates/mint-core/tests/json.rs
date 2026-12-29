@@ -1,7 +1,7 @@
 #[path = "common/mod.rs"]
 mod common;
 
-use mint_core::build::ConversionMode;
+use mint_core::ConversionMode;
 use mint_core::data::JsonDataSource;
 
 fn variants(names: &[&str]) -> Vec<String> {

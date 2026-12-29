@@ -1,9 +1,9 @@
-pub mod error;
+pub(crate) mod error;
 #[cfg(feature = "excel")]
 mod excel;
 mod json;
 
-use crate::layout::value::{DataValue, ValueSource};
+pub use crate::layout::value::{DataValue, InputValue, ValueSource};
 use error::DataError;
 #[cfg(feature = "excel")]
 pub use excel::{ExcelDataSource, ExcelDataSourceOptions};

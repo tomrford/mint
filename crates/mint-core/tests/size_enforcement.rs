@@ -1,12 +1,12 @@
-use mint_core::build::{BlockSelector, ConversionMode};
 use mint_core::data::JsonDataSource;
+use mint_core::{BlockSelector, ConversionMode};
 
 #[path = "common/mod.rs"]
 mod common;
 
 #[test]
 fn materialized_block_limit_fails_before_allocation() {
-    let size = mint_core::layout::MAX_RESOLVED_BLOCK_SIZE + 1;
+    let size = 256 * 1024 * 1024 + 1;
     let layout = common::write_layout_file(
         "materialized_block_limit",
         &format!(
@@ -91,10 +91,13 @@ fn static_validation_is_consistent_across_build_header_and_fingerprint() {
             common::build_block(&path, "block", ConversionMode::Checked, None)
                 .map(drop)
                 .map_err(|error| common::error_chain(&error)),
-            mint_core::header::generate(&[BlockSelector::all(&path)])
+            mint_core::Selection::load(&[BlockSelector::all(&path)])
+                .map_err(mint_core::error::MintError::from)
+                .and_then(|selection| selection.header())
                 .map(drop)
                 .map_err(|error| common::error_chain(&error)),
-            mint_core::fingerprint::load(&BlockSelector::all(&path))
+            mint_core::Layout::load(&path)
+                .and_then(|l| l.fingerprints(None))
                 .map(drop)
                 .map_err(|error| common::error_chain(&error)),
         ]
@@ -373,7 +376,7 @@ fn removed_size_keys_are_unknown_fields() {
         ("size = 5, SIZE = 10", "'size', 'SIZE'"),
     ] {
         let layout = literal_layout(&format!(r#"values = {{ type = "u16", {keys} }}"#));
-        let error = mint_core::layout::parse_toml_layout(&layout)
+        let error = mint_core::Layout::parse("size_enforcement.toml", &layout)
             .unwrap_err()
             .to_string();
         assert!(
@@ -409,13 +412,13 @@ fn invalid_array_types_and_scalar_length_checks_are_rejected() {
         "u8[18446744073709551616]",
     ] {
         let layout = literal_layout(&format!(r#"values = "{ty}""#));
-        let error = mint_core::layout::parse_toml_layout(&layout)
+        let error = mint_core::Layout::parse("size_enforcement.toml", &layout)
             .unwrap_err()
             .to_string();
         assert!(error.contains(ty), "{error}");
     }
     let layout = literal_layout(r#"value = { type = "u16", exact_size = true }"#);
-    let error = mint_core::layout::parse_toml_layout(&layout)
+    let error = mint_core::Layout::parse("size_enforcement.toml", &layout)
         .unwrap_err()
         .to_string();
     assert!(error.contains("exact_size requires an array"), "{error}");

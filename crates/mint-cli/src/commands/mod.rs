@@ -2,22 +2,20 @@ mod writer;
 
 use crate::args::{AbiArgs, AbiCommand, Args, FingerprintArgs, HeaderArgs, LayoutCommand};
 use crate::visuals;
-use mint_core::build;
-use mint_core::error::MintError;
-use mint_core::layout::abi::Abi;
-use mint_core::layout::error::LayoutError;
-use mint_core::layout::scalar_type::ScalarType;
-use mint_core::output::report::render_used_values_json as render_json;
+use mint_core::abi::{Abi, ScalarType};
+use mint_core::error::{LayoutError, MintError};
+use mint_core::{BuildOptions, Layout, Selection};
 
 pub fn header(args: &HeaderArgs) -> Result<(), MintError> {
     let inputs = args.blocks.iter().map(|block| block.layout.as_path());
     let output = writer::inspect_one(inputs, args.out.as_path())?;
-    output.write(&mint_core::header::generate(&args.blocks)?)?;
+    output.write(&Selection::load(&args.blocks)?.header()?)?;
     Ok(())
 }
 
 pub fn fingerprint(args: &FingerprintArgs) -> Result<(), MintError> {
-    let fingerprints = mint_core::fingerprint::load(&args.block)?;
+    let fingerprints =
+        Layout::load(&args.block.layout)?.fingerprints(args.block.block.as_deref())?;
     if args.block.block.is_some() {
         for fingerprint in fingerprints {
             println!("{}", fingerprint.hex());
@@ -38,9 +36,9 @@ pub fn layout(command: &LayoutCommand) -> Result<(), MintError> {
         )
         .into());
     }
-    let config = mint_core::layout::load_layout(&selector.layout)?;
+    let config = Layout::load(&selector.layout)?;
     let selected = selector.block.as_deref().or(block.as_deref());
-    for block in mint_core::inspect::layout(&config, selected)? {
+    for block in config.inspect(selected)? {
         visuals::print_layout(&block)?;
     }
     Ok(())
@@ -101,14 +99,21 @@ pub fn build(args: &Args) -> Result<(), MintError> {
         args.output.out.as_path(),
         args.output.export_json.as_deref(),
     )?;
-    let artifact = build::build_with_data_source(
-        &args.layout.blocks,
-        args.layout.conversion(),
-        args.output.export_json.is_some(),
-        load_data,
+    let selection = Selection::load(&args.layout.blocks)?;
+    let plan = selection.prepare()?;
+    let data = load_data()?;
+    let artifact = plan.build(
+        data.as_deref(),
+        BuildOptions {
+            conversion: args.layout.conversion(),
+            capture_values: args.output.export_json.is_some(),
+        },
     )?;
     let contents = artifact.render(args.output.format, args.output.record_width as usize)?;
-    let report = artifact.used_values.as_ref().map(render_json).transpose()?;
+    let report = artifact
+        .used_values
+        .as_ref()
+        .map(|values| format!("{values:#}"));
     destinations.image.write(&contents)?;
     if let (Some(destination), Some(report)) = (destinations.report, report) {
         destination.write(&report)?;

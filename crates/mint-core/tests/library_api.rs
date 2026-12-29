@@ -1,8 +1,5 @@
-use mint_core::build::{
-    self, BlockSelector, BuildFromLayoutsRequest, BuildRequest, ConversionMode, NamedLayout,
-};
-use mint_core::layout;
-use mint_core::output::OutputFormat;
+use mint_core::OutputFormat;
+use mint_core::{BlockSelector, BuildOptions, Layout, Selection};
 use std::path::PathBuf;
 
 #[path = "common/mod.rs"]
@@ -15,42 +12,98 @@ fn simple_block_selector(file: &str) -> BlockSelector {
 #[test]
 fn build_deduplicates_equivalent_layout_paths() {
     let first_path = "tests/data/blocks.toml";
-    let artifact = build::build(BuildRequest {
-        blocks: vec![
-            simple_block_selector(first_path),
-            simple_block_selector("tests/data/./blocks.toml"),
-        ],
-        data_source: None,
-        conversion: ConversionMode::Checked,
-        capture_values: false,
-    })
+    let artifact = Selection::load(&[
+        simple_block_selector(first_path),
+        simple_block_selector("tests/data/./blocks.toml"),
+    ])
+    .unwrap()
+    .prepare()
+    .unwrap()
+    .build(None, BuildOptions::default())
     .expect("equivalent layout paths should be deduplicated");
 
-    assert_eq!(artifact.stats.blocks_processed, 1);
+    assert_eq!(artifact.stats.block_stats.len(), 1);
     assert_eq!(
         artifact.stats.block_stats[0].layout,
         PathBuf::from(first_path)
     );
 
     #[cfg(target_os = "linux")]
-    build::build(BuildRequest {
-        blocks: vec![
-            simple_block_selector(first_path),
-            simple_block_selector("tests/data/blocks.toml/"),
-        ],
-        data_source: None,
-        conversion: ConversionMode::Checked,
-        capture_values: false,
-    })
+    Selection::load(&[
+        simple_block_selector(first_path),
+        simple_block_selector("tests/data/blocks.toml/"),
+    ])
     .expect_err("invalid trailing-slash spelling must not reuse a cached valid selector");
 }
 
 #[test]
+fn in_memory_selection_preserves_input_names_and_requested_order() {
+    let layout = |name, start, input| {
+        Layout::parse(
+            name,
+            &format!(
+                r#"
+[mint]
+abi = "generic-le"
+[device.header]
+start_address = {start}
+length = 2
+[device.data]
+limit = {{type="u16", name="{input}", default=24}}
+"#
+            ),
+        )
+        .unwrap()
+    };
+    let layouts = [
+        layout("front.toml", 0, "Front limit"),
+        layout("rear.toml", 2, "Rear limit"),
+    ];
+    let rear = BlockSelector::named("rear.toml", "device");
+    let selection = Selection::from_layouts(
+        &layouts,
+        &[rear.clone(), BlockSelector::all("front.toml"), rear],
+    )
+    .unwrap();
+    let plan = selection.prepare().unwrap();
+    let names = plan.inspect().map(|b| b.layout).collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            std::path::Path::new("rear.toml"),
+            std::path::Path::new("front.toml")
+        ]
+    );
+    let data = mint_core::data::JsonDataSource::from_str(
+        r#"{"User":{"Rear limit":48}}"#,
+        &["User".into()],
+    )
+    .unwrap();
+    let result = plan
+        .build(
+            Some(&data),
+            BuildOptions {
+                capture_values: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(result.ranges[0].bytestream, [48, 0]);
+    assert_eq!(result.ranges[1].bytestream, [24, 0]);
+    assert_eq!(
+        result.used_values.unwrap(),
+        serde_json::json!({
+            "rear.toml":{"device":{"limit":48}}, "front.toml":{"device":{"limit":24}}
+        })
+    );
+}
+
+#[test]
 fn prepared_layout_separates_alignment_from_unused_capacity_across_edits() {
-    use mint_core::build::{BuildOptions, PreparedBuild};
     use mint_core::data::JsonDataSource;
 
-    let config = layout::parse_toml_layout(
+    let config = Layout::parse(
+        "device.toml",
         r#"
 [mint]
 abi = "generic-le"
@@ -73,12 +126,8 @@ bytes = { type = "u8[4]", value = [255] }
 "#,
     )
     .unwrap();
-    let layouts = [NamedLayout {
-        name: "device.toml".into(),
-        config,
-    }];
-    let plan = PreparedBuild::new(&layouts, &[BlockSelector::all("device.toml")]).unwrap();
-    let (_, sample) = plan.inspect().next().unwrap();
+    let plan = config.prepare(None).unwrap();
+    let sample = plan.inspect().next().unwrap();
     let layout = sample.layout_stats;
     assert_eq!(layout.allocated_size, 32);
     assert_eq!(layout.reserved_size, 16);
@@ -117,7 +166,8 @@ bytes = { type = "u8[4]", value = [255] }
 
 #[test]
 fn c28x_build_renders_standard_octet_addresses() {
-    let config = layout::parse_toml_layout(
+    let config = Layout::parse(
+        "c28x.toml",
         r#"
 [mint]
 abi = "ti-c28x-eabi"
@@ -134,17 +184,10 @@ second = { value = 0x5678, type = "u16" }
     )
     .expect("layout string should parse");
 
-    let artifact = build::build_from_layouts(BuildFromLayoutsRequest {
-        layouts: vec![NamedLayout {
-            name: PathBuf::from("c28x.toml"),
-            config,
-        }],
-        blocks: vec![BlockSelector::named("c28x.toml", "block")],
-        data_source: None,
-        conversion: ConversionMode::Checked,
-        capture_values: false,
-    })
-    .expect("C28x block should build");
+    let artifact = config
+        .prepare(Some("block"))
+        .and_then(|plan| plan.build(None, BuildOptions::default()))
+        .expect("C28x block should build");
 
     assert_eq!(artifact.ranges[0].start_address, 0x1000);
     assert_eq!(artifact.ranges[0].output_start_address().unwrap(), 0x2000);
@@ -184,13 +227,12 @@ ptr = { type = "u32", ref = "target" }
 crc = { type = "u32", checksum = "crc32" }
 "#,
     );
-    let artifact = build::build(BuildRequest {
-        blocks: vec![BlockSelector::named(path, "config")],
-        data_source: None,
-        conversion: ConversionMode::Checked,
-        capture_values: false,
-    })
-    .unwrap();
+    let artifact = Layout::load(path)
+        .unwrap()
+        .prepare(Some("config"))
+        .unwrap()
+        .build(None, BuildOptions::default())
+        .unwrap();
 
     // The pointer holds word address 0x88000. CRC-32 over octets
     // 0x10FFFC..=0x110007 (including FF FF) is 0x88478944.
@@ -223,18 +265,11 @@ length = 6
 label = {{ value = "Aé", type = "u16[3]" }}
 "#
         );
-        let config = layout::parse_toml_layout(&source).expect("layout string should parse");
-        let artifact = build::build_from_layouts(BuildFromLayoutsRequest {
-            layouts: vec![NamedLayout {
-                name: PathBuf::from("string.toml"),
-                config,
-            }],
-            blocks: vec![BlockSelector::named("string.toml", "block")],
-            data_source: None,
-            conversion: ConversionMode::Checked,
-            capture_values: false,
-        })
-        .expect("u16 string should build");
+        let config = Layout::parse("string.toml", &source).expect("layout string should parse");
+        let artifact = config
+            .prepare(Some("block"))
+            .and_then(|plan| plan.build(None, BuildOptions::default()))
+            .expect("u16 string should build");
 
         assert_eq!(artifact.ranges[0].bytestream, expected, "ABI {abi}");
     }
@@ -242,7 +277,8 @@ label = {{ value = "Aé", type = "u16[3]" }}
 
 #[test]
 fn c28x_rejects_scaled_output_address_overflow() {
-    let config = layout::parse_toml_layout(
+    let config = Layout::parse(
+        "c28x-overflow.toml",
         r#"
 [mint]
 abi = "ti-c28x-eabi"
@@ -257,17 +293,10 @@ value = { value = 1, type = "u16" }
     )
     .expect("layout string should parse");
 
-    let error = build::build_from_layouts(BuildFromLayoutsRequest {
-        layouts: vec![NamedLayout {
-            name: PathBuf::from("c28x-overflow.toml"),
-            config,
-        }],
-        blocks: vec![BlockSelector::named("c28x-overflow.toml", "overflow")],
-        data_source: None,
-        conversion: ConversionMode::Checked,
-        capture_values: false,
-    })
-    .expect_err("scaled C28x range should be rejected");
+    let error = config
+        .prepare(Some("overflow"))
+        .and_then(|plan| plan.build(None, BuildOptions::default()))
+        .expect_err("scaled C28x range should be rejected");
 
     assert!(
         common::error_chain(&error).contains("octet-addressed output range"),
