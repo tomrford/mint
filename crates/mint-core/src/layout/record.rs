@@ -80,9 +80,11 @@ impl Kind {
 }
 
 pub(super) fn resolve(mut declarations: toml::Table, abi: Abi) -> Result<Types, String> {
-    let mut types = Types::new();
-    while let Some(name) = declarations.keys().next().cloned() {
-        resolve_type(&name, &mut declarations, &mut types, abi, &mut Vec::new())?;
+    let mut types = Types::with_capacity(declarations.len());
+    let names: Vec<_> = declarations.keys().cloned().collect();
+    let mut stack = Vec::new();
+    for name in names {
+        resolve_type(&name, &mut declarations, &mut types, abi, &mut stack)?;
     }
     Ok(types)
 }
@@ -93,7 +95,7 @@ const MAX_RECORD_DEPTH: usize = 64;
 
 fn resolve_type(
     name: &str,
-    pending: &mut toml::Table,
+    declarations: &mut toml::Table,
     types: &mut Types,
     abi: Abi,
     stack: &mut Vec<String>,
@@ -113,12 +115,15 @@ fn resolve_type(
             stack.join(" -> ")
         ));
     }
-    let Some(toml::Value::Table(fields)) = pending.remove(name) else {
+    // Leave all names in place for forward references. Removing the first
+    // entry from an ordered TOML table shifts every remaining declaration.
+    let Some(toml::Value::Table(fields)) = declarations.get_mut(name) else {
         return Err(format!("expected a table for record '{name}'"));
     };
     if fields.is_empty() {
         return Err(format!("record '{name}' must have at least one member"));
     }
+    let fields = std::mem::take(fields);
     stack.push(name.to_owned());
     let mut members = IndexMap::with_capacity(fields.len());
     let mut layout = resolved::AggregateLayout::new();
@@ -129,13 +134,13 @@ fn resolve_type(
             .as_str()
             .or_else(|| value.get("type").and_then(toml::Value::as_str));
         let name_and_size = type_name.map(split_dimensions).transpose()?;
-        let kind = if let Some((target, size)) = name_and_size.filter(|(t, _)| {
-            types.contains_key(*t) || pending.contains_key(*t) || stack.iter().any(|part| part == t)
-        }) {
+        let kind = if let Some((target, size)) =
+            name_and_size.filter(|(t, _)| declarations.contains_key(*t))
+        {
             if value.as_table().is_some_and(|t| t.len() != 1) {
                 return Err(format!("'{name}.{key}' can only declare a record type"));
             }
-            let record = Shape::new(resolve_type(target, pending, types, abi, stack)?, size)?;
+            let record = Shape::new(resolve_type(target, declarations, types, abi, stack)?, size)?;
             depth = depth.max(1 + record.element.depth);
             if depth > MAX_RECORD_DEPTH {
                 return Err(format!(
@@ -258,17 +263,25 @@ struct ScalarBinding {
 }
 
 impl Record {
-    fn bind(&self, mut fields: toml::Table, path: &mut String) -> Result<Binding, String> {
-        if let Some(extra) = fields.keys().find(|k| !self.members.contains_key(*k)) {
-            return Err(format!("unknown binding '{extra}' for '{}'", self.name));
+    fn bind(
+        &self,
+        fields: toml::Table,
+        path: &mut String,
+        ordered: &mut [Option<toml::Value>],
+    ) -> Result<Binding, String> {
+        for (key, value) in fields {
+            let Some(index) = self.members.get_index_of(&key) else {
+                return Err(format!("unknown binding '{key}' for '{}'", self.name));
+            };
+            ordered[index] = Some(value);
         }
         let mut bindings = Vec::with_capacity(self.members.len());
-        for (key, member) in &self.members {
+        for ((key, member), value) in self.members.iter().zip(ordered) {
             let parent = path.len();
             path.push('.');
             path.push_str(key);
-            let value = fields
-                .remove(key)
+            let value = value
+                .take()
                 .ok_or_else(|| format!("missing binding '{key}' for '{}'", self.name))?;
             let binding = match &member.kind {
                 Kind::Record(record) => record.bind(value, path),
@@ -387,8 +400,11 @@ impl Shape {
     }
 
     fn bind(&self, value: toml::Value, path: &mut String) -> Result<Binding, String> {
+        // Reuse the slots across rows. Each row fills them in input order and
+        // takes them in declaration order, without shifting the TOML table.
+        let mut ordered = vec![None; self.element.members.len()];
         match (self.len, value) {
-            (None, toml::Value::Table(fields)) => self.element.bind(fields, path),
+            (None, toml::Value::Table(fields)) => self.element.bind(fields, path, &mut ordered),
             (None, _) => Err(format!("'{}' expects one binding table", self.element.name)),
             (Some(n), toml::Value::Array(rows)) if rows.len() == n => rows
                 .into_iter()
@@ -400,7 +416,7 @@ impl Shape {
                     use std::fmt::Write as _;
                     let parent = path.len();
                     let _ = write!(path, "[{i}]");
-                    let row = self.element.bind(fields, path)?;
+                    let row = self.element.bind(fields, path, &mut ordered)?;
                     path.truncate(parent);
                     Ok(row)
                 })
